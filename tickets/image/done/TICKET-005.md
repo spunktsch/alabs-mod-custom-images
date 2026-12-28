@@ -1,6 +1,6 @@
 ---
 id: TICKET-005
-status: review
+status: done
 priority: medium
 area: image
 branch: feat/ticket-005-dwarf-image-builder
