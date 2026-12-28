@@ -455,6 +455,49 @@ if [ -d $ALABS_ROOT/rootfs.d/$PLATFORM ]; then
 	asroot cp -r --preserve=mode $ALABS_ROOT/rootfs.d/$PLATFORM/. $BASE_SYSTEM_DIR/
 fi
 
+# AIDA-X OS for MOD Dwarf: install native Rust JACK daemon, upstream AIDA-X Web UI,
+# and switch systemd primary service from mod-ui/mod-host to aidadx-dwarf.service.
+# Every write goes strictly through asroot (fakeroot) to keep /sbin/reboot and recovery intact.
+if [ "$PLATFORM" = "moddwarf-new" ] && [[ "$VERSION" == aidax* ]]; then
+	echo 'Installing AIDA-X OS components for MOD Dwarf'
+	AIDAX_DAEMON_BIN="${AIDAX_DAEMON_BIN:-$ALABS_ROOT/daemon/target/aarch64-unknown-linux-gnu/release/aidadx-dwarf-daemon}"
+	if [ ! -f "$AIDAX_DAEMON_BIN" ]; then
+		echo 'Building aidadx-dwarf-daemon for aarch64-a35'
+		"$ALABS_ROOT/scripts/build-aidax-daemon.sh" --target aarch64 --jack || {
+			echo '    [ERR] Failed to build aidadx-dwarf-daemon (or set AIDAX_DAEMON_BIN)'
+			exit 1
+		}
+	fi
+	asroot install -D -o root -g root -m 755 "$AIDAX_DAEMON_BIN" "$BASE_SYSTEM_DIR/usr/bin/aidadx-dwarf-daemon" || {
+		echo '    [ERR] Failed to install aidadx-dwarf-daemon into rootfs'
+		exit 1
+	}
+
+	AIDAX_WEBUI_DIR="${AIDAX_WEBUI_DIR:-$ALABS_ROOT/../AIDA-X/docs/ui-preview}"
+	if [ ! -f "$AIDAX_WEBUI_DIR/index.html" ]; then
+		echo "    [ERR] AIDA-X Web UI not found at $AIDAX_WEBUI_DIR (set AIDAX_WEBUI_DIR)"
+		exit 1
+	fi
+	echo 'Copying AIDA-X Companion Web UI from' "$AIDAX_WEBUI_DIR"
+	asroot install -d -o root -g root -m 755 "$BASE_SYSTEM_DIR/usr/share/aidax/webui"
+	tar -cf - -C "$AIDAX_WEBUI_DIR" . | asroot tar -xf - -C "$BASE_SYSTEM_DIR/usr/share/aidax/webui" --no-same-owner --no-overwrite-dir || {
+		echo '    [ERR] Failed to copy AIDA-X Web UI into rootfs'
+		exit 1
+	}
+
+	# Enable aidadx-dwarf.service and mask generic mod-ui/mod-host so AIDA-X owns /dev/ttyS3 & :80
+	asroot install -d -o root -g root -m 755 "$BASE_SYSTEM_DIR/etc/systemd/system/multi-user.target.wants"
+	asroot ln -sf ../aidadx-dwarf.service "$BASE_SYSTEM_DIR/etc/systemd/system/multi-user.target.wants/aidadx-dwarf.service"
+	asroot ln -sf /dev/null "$BASE_SYSTEM_DIR/etc/systemd/system/mod-ui.service"
+	asroot ln -sf /dev/null "$BASE_SYSTEM_DIR/etc/systemd/system/mod-host.service"
+
+	asroot install -o root -g root -m 644 /dev/stdin "$BASE_SYSTEM_DIR/etc/aidax-os-release" <<EOL
+AIDAX_OS_VERSION=${VER_IMAGE}-${VERSION}
+AIDAX_OS_SYSTEM_REV=${STARLESS_GIT_HASH}
+AIDAX_OS_CONTROLLER_REV=${CONTROLLER_GIT_HASH}
+EOL
+fi
+
 # the Duo had no mod-system-control service: it is the one of the Duo X, its run script starts it on the system
 # line of the board, UART4 on the Itead ones and UART7 on the Marsboard ones
 if [ $PLATFORM = "modduo-new" ]; then

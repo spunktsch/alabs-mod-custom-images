@@ -1,6 +1,6 @@
 ---
 id: TICKET-004
-status: review
+status: done
 priority: medium
 area: webui
 branch: webui/ticket-004-companion-webui
