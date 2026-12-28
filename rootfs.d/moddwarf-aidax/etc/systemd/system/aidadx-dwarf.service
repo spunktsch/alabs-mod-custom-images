@@ -3,6 +3,7 @@ Description=AIDA-X OS Native Rust JACK Daemon for MOD Dwarf
 After=boot-operations.service mod-system-control.service jack2.service network.target
 Wants=mod-system-control.service jack2.service
 Conflicts=hmi-update.service
+ConditionPathExists=!/root/need-self-test
 StartLimitIntervalSec=60
 StartLimitBurst=10
 

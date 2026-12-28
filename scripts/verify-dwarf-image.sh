@@ -212,7 +212,7 @@ fi
 pass "Inner /usr/share/mod/controller/mod-dwarf-controller.bin verified (${mcu_inner_size} bytes, root/root)"
 
 # Check critical system binaries preserve exact mode/setuid and root/root from base
-for crit in sbin/reboot bin/busybox; do
+for crit in sbin/reboot bin/busybox usr/sbin/reboot usr/bin/busybox; do
     base_line="$(lookup_tar_entry "$BASE_LIST" "$crit")"
     if [[ -n "$base_line" ]]; then
         out_line="$(lookup_tar_entry "$OUT_LIST" "$crit")"
