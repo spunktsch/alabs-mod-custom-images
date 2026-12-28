@@ -245,6 +245,18 @@ fn refresh_shared_state(
 }
 
 fn main() {
+    // Keep main control, HTTP/SSE, HMI UART, and FileLoader threads on Cortex-A35 cores 0..=2
+    // so core 3 remains exclusively reserved for the real-time JACK audio callback.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_ZERO(&mut set);
+        for cpu in 0..=2 {
+            libc::CPU_SET(cpu, &mut set);
+        }
+        let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+    }
+
     let cfg = match parse_args() {
         Ok(c) => c,
         Err(e) => {
@@ -340,11 +352,24 @@ fn main() {
     let shared_web_state = Arc::new(Mutex::new(WebStateSnapshot::default()));
     {
         let mut guard = shared_web_state.lock().unwrap();
+        let p = engine_handle.params();
+        let active_blocks = [
+            !p.bypass && !p.gate.bypass,
+            !p.bypass && !p.net_bypass,
+            !p.bypass && !p.eq_bypass,
+            !p.bypass && !p.cabsim_bypass,
+            !p.bypass && !p.delay.bypass,
+            !p.bypass && !p.reverb.bypass,
+            false,
+        ];
         guard.system = sys_monitor.sample(
             running_audio.dsp_load_pct(),
             running_audio.xruns(),
             actual_sr,
             actual_bs,
+            active_blocks,
+            -96.0,
+            -96.0,
         );
     }
     refresh_shared_state(
@@ -450,6 +475,78 @@ fn main() {
                         eprintln!("[aidadx-web<-] saved rig '{name}'");
                     }
                 }
+                WebAction::ImportRig {
+                    name,
+                    slug,
+                    activate,
+                    params,
+                    model_filename,
+                    model_bytes,
+                    cabinet_filename,
+                    cabinet_bytes,
+                } => {
+                    let mut imported = active_rig.clone();
+                    imported.name = name.clone();
+                    imported.params = params;
+
+                    if let (Some(fname), Some(bytes)) = (model_filename, model_bytes) {
+                        let safe = std::path::Path::new(&fname)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("imported.aidax");
+                        let dst = store.models_dir().join(safe);
+                        let unchanged = fs::read(&dst).map(|old| old == bytes).unwrap_or(false);
+                        if unchanged || fs::write(&dst, &bytes).is_ok() {
+                            imported.model = dst.to_string_lossy().into_owned();
+                        }
+                    }
+                    if let (Some(fname), Some(bytes)) = (cabinet_filename, cabinet_bytes) {
+                        let safe = std::path::Path::new(&fname)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("imported_48k.wav");
+                        let dst = store.irs_dir().join(safe);
+                        let unchanged = fs::read(&dst).map(|old| old == bytes).unwrap_or(false);
+                        if unchanged || fs::write(&dst, &bytes).is_ok() {
+                            imported.cabinet = dst.to_string_lossy().into_owned();
+                        }
+                    }
+
+                    let file_slug = if slug.is_empty() {
+                        slugify(&name)
+                    } else {
+                        slugify(&slug)
+                    };
+                    if store.save_rig(&file_slug, &imported).is_ok() {
+                        rig_paths = store.list_rigs().unwrap_or_default();
+                        if activate {
+                            rig_idx = rig_paths
+                                .iter()
+                                .position(|p| {
+                                    p.file_stem().and_then(|s| s.to_str()) == Some(file_slug.as_str())
+                                })
+                                .unwrap_or(rig_idx);
+                            active_rig = imported;
+                            engine_handle.apply_rig(&active_rig);
+                            if let Some(t) = hmi.as_mut() {
+                                let _ = sync_rig_to_hmi(t, rig_idx, &active_rig, last_model_size);
+                            }
+                        }
+                        refresh_shared_state(
+                            &shared_web_state,
+                            &store,
+                            &rig_paths,
+                            rig_idx,
+                            &active_rig,
+                            last_model_size,
+                            hmi.is_some(),
+                            last_meter_state,
+                        );
+                        eprintln!(
+                            "[aidadx-web<-] imported rig '{name}' (slug={file_slug}, activate={activate})"
+                        );
+                    }
+                }
                 WebAction::UploadModel { filename, bytes } => {
                     let dst = store.models_dir().join(&filename);
                     if fs::write(&dst, &bytes).is_ok() {
@@ -531,6 +628,15 @@ fn main() {
                     guard.system.xruns = 0;
                     guard.version = guard.version.wrapping_add(1);
                 }
+                WebAction::ResetCpuPeak => {
+                    sys_monitor.reset_cpu_peak();
+                    let mut guard = shared_web_state.lock().unwrap();
+                    guard.system.dsp_peak_pct = 0.0;
+                    for b in &mut guard.system.block_cpu {
+                        b.peak_pct = 0.0;
+                    }
+                    guard.version = guard.version.wrapping_add(1);
+                }
                 WebAction::SetAudioGain { control, value } => {
                     if let Err(e) = sys_monitor.set_audio_gain(&control, value) {
                         eprintln!("[aidadx-web<-] audio gain error ({control}={value}): {e}");
@@ -539,8 +645,39 @@ fn main() {
                         guard.system.headphone_gain = sys_monitor.headphone_gain;
                         guard.system.input_l_stage = sys_monitor.input_l_stage;
                         guard.system.input_r_stage = sys_monitor.input_r_stage;
+                        guard.system.input_l_gain_db = sys_monitor.input_l_gain_db;
+                        guard.system.input_r_gain_db = sys_monitor.input_r_gain_db;
+                        guard.system.input_l_max_dbu = 12.0 - sys_monitor.input_l_gain_db;
+                        guard.system.input_r_max_dbu = 12.0 - sys_monitor.input_r_gain_db;
                         guard.version = guard.version.wrapping_add(1);
                         eprintln!("[aidadx-web<-] audio gain {control}={value}");
+                    }
+                }
+                WebAction::SetInputGainDb { channel, gain_db } => {
+                    if let Err(e) = sys_monitor.set_input_gain_db(&channel, gain_db) {
+                        eprintln!("[aidadx-web<-] input gain error ({channel}={gain_db}): {e}");
+                    } else {
+                        let mut guard = shared_web_state.lock().unwrap();
+                        guard.system.input_l_stage = sys_monitor.input_l_stage;
+                        guard.system.input_r_stage = sys_monitor.input_r_stage;
+                        guard.system.input_l_gain_db = sys_monitor.input_l_gain_db;
+                        guard.system.input_r_gain_db = sys_monitor.input_r_gain_db;
+                        guard.system.input_l_max_dbu = 12.0 - sys_monitor.input_l_gain_db;
+                        guard.system.input_r_max_dbu = 12.0 - sys_monitor.input_r_gain_db;
+                        guard.version = guard.version.wrapping_add(1);
+                        eprintln!(
+                            "[aidadx-web<-] input gain {channel}={:.1} dB (max {:.1} dBu)",
+                            if channel == "right" || channel == "input_r" {
+                                sys_monitor.input_r_gain_db
+                            } else {
+                                sys_monitor.input_l_gain_db
+                            },
+                            12.0 - if channel == "right" || channel == "input_r" {
+                                sys_monitor.input_r_gain_db
+                            } else {
+                                sys_monitor.input_l_gain_db
+                            }
+                        );
                     }
                 }
                 WebAction::Reboot => {
@@ -788,11 +925,31 @@ fn main() {
                 let mut sys_dirty = false;
                 if last_sys_poll.elapsed() >= Duration::from_secs(1) {
                     last_sys_poll = Instant::now();
+                    let p = engine_handle.params();
+                    let active_blocks = [
+                        !p.bypass && !p.gate.bypass,
+                        !p.bypass && !p.net_bypass,
+                        !p.bypass && !p.eq_bypass,
+                        !p.bypass && !p.cabsim_bypass,
+                        !p.bypass && !p.delay.bypass,
+                        !p.bypass && !p.reverb.bypass,
+                        web_drums.playing,
+                    ];
+                    let peak_to_db = |v: f32| -> f32 {
+                        if !v.is_finite() || v <= 1e-5 {
+                            -96.0
+                        } else {
+                            (20.0 * v.log10()).clamp(-96.0, 0.0)
+                        }
+                    };
                     let next_sys = sys_monitor.sample(
                         running_audio.dsp_load_pct(),
                         running_audio.xruns(),
                         actual_sr,
                         actual_bs,
+                        active_blocks,
+                        peak_to_db(in_peak),
+                        peak_to_db(out_peak),
                     );
                     if guard.system != next_sys {
                         guard.system = next_sys;
