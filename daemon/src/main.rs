@@ -25,6 +25,21 @@ use crate::protocol::{
 use crate::rig::{RigPreset, RigStore};
 use crate::web::{spawn_http_server, WebAction, WebStateSnapshot};
 
+/// MOD Dwarf's Buildroot libc-2.27.so was built without exporting `getrandom@@GLIBC_2.25`,
+/// even though the Dwarf kernel (6.1.15-rt7) supports `SYS_getrandom`.
+/// Linking with `-Wl,--wrap=getrandom` routes all `getrandom` calls (including from Rust `std`)
+/// directly through `syscall(SYS_getrandom, ...)` so the binary has zero dependency on
+/// `getrandom@GLIBC_2.25`.
+#[cfg(target_os = "linux")]
+#[no_mangle]
+pub unsafe extern "C" fn __wrap_getrandom(
+    buf: *mut libc::c_void,
+    buflen: libc::size_t,
+    flags: libc::c_uint,
+) -> libc::ssize_t {
+    libc::syscall(libc::SYS_getrandom, buf, buflen, flags) as libc::ssize_t
+}
+
 struct Config {
     hmi_addr: Option<String>,
     hmi_baud: u32,
