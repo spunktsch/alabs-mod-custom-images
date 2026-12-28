@@ -81,6 +81,42 @@
       background: #364a16;
     }
     input[type="file"] { display: none; }
+    .chain-strip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 4px;
+    }
+    .blk-pill {
+      --blk-col: #9ef902;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--blk-col) 45%, #3a3934);
+      background: color-mix(in srgb, var(--blk-col) 12%, #181816);
+      color: var(--blk-col);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+    }
+    .blk-pill[data-on="false"] {
+      border-color: #2f2e2a;
+      background: #141412;
+      color: #6b685f;
+    }
+    .blk-pill .blk-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--blk-col);
+    }
+    .blk-pill[data-on="false"] .blk-dot {
+      background: #3a3934;
+    }
     #status {
       margin-left: auto;
       color: #a6a59c;
@@ -168,6 +204,14 @@
     <label class="btn">Upload Model<input id="model-input" type="file" accept=".aidax,.json,application/json" /></label>
     <label class="btn">Upload IR<input id="ir-input" type="file" accept=".wav,.flac,audio/wav,audio/flac" /></label>
     <input id="midi-input" type="file" accept=".mid,.midi,audio/midi" hidden />
+    <div class="chain-strip" id="chain-strip" aria-label="Signal Chain Block Bypass">
+      <button type="button" class="blk-pill" data-byp-id="24" data-on="true" style="--blk-col:#F5A623"><span class="blk-dot"></span>GT</button>
+      <button type="button" class="blk-pill" data-byp-id="2"  data-on="true" style="--blk-col:#9EF902"><span class="blk-dot"></span>AMP</button>
+      <button type="button" class="blk-pill" data-byp-id="3"  data-on="true" style="--blk-col:#F04E4E"><span class="blk-dot"></span>EQ</button>
+      <button type="button" class="blk-pill" data-byp-id="16" data-on="true" style="--blk-col:#E8DFC8"><span class="blk-dot"></span>CAB</button>
+      <button type="button" class="blk-pill" data-byp-id="40" data-on="false" style="--blk-col:#7CE8FF"><span class="blk-dot"></span>DLY</button>
+      <button type="button" class="blk-pill" data-byp-id="56" data-on="true" style="--blk-col:#C77DFF"><span class="blk-dot"></span>RVB</button>
+    </div>
     <span id="status">Loading Rust WASM UI…</span>
   </header>
 
@@ -187,6 +231,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="./dwarf-app.js?v=2"></script>
+  <script type="module" src="./dwarf-app.js?v=3"></script>
 </body>
 </html>
