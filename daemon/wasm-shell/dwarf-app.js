@@ -22,6 +22,29 @@ const stageOverlay = document.getElementById("stage-overlay");
 const stageOverlayMsg = document.getElementById("stage-overlay-msg");
 const reloadUiBtn = document.getElementById("reload-ui-btn");
 const dropOverlay = document.getElementById("drop-overlay");
+const hwSettingsBtn = document.getElementById("hw-settings-btn");
+const hwSummaryEl = document.getElementById("hw-summary");
+const settingsDialog = document.getElementById("settings-dialog");
+const settingsClose = document.getElementById("settings-close");
+const mDspEl = document.getElementById("m-dsp");
+const mDspBar = document.getElementById("m-dsp-bar");
+const mCpuEl = document.getElementById("m-cpu");
+const mCpuBar = document.getElementById("m-cpu-bar");
+const mTempEl = document.getElementById("m-temp");
+const mMemEl = document.getElementById("m-mem");
+const mAudioEl = document.getElementById("m-audio");
+const mXrunsEl = document.getElementById("m-xruns");
+const resetXrunsBtn = document.getElementById("reset-xruns-btn");
+const hpGainInput = document.getElementById("hp-gain");
+const hpGainVal = document.getElementById("hp-gain-val");
+const inLStageInput = document.getElementById("in-l-stage");
+const inLStageVal = document.getElementById("in-l-stage-val");
+const inRStageInput = document.getElementById("in-r-stage");
+const inRStageVal = document.getElementById("in-r-stage-val");
+const sysOsVerEl = document.getElementById("sys-os-ver");
+const sysRevsEl = document.getElementById("sys-revs");
+const enterUpdateBtn = document.getElementById("enter-update-btn");
+const rebootBtn = document.getElementById("reboot-btn");
 
 let ui = null;
 let es = null;
@@ -110,8 +133,64 @@ async function sendParam(id, value) {
   }
 }
 
+function applySystemTelemetry(sys) {
+  if (!sys) return;
+  const dsp = Number(sys.dsp_load_pct || 0);
+  const cpu = Number(sys.cpu_pct || 0);
+  const temp = Number(sys.temp_c || 0);
+  const xruns = Number(sys.xruns || 0);
+  const memUsed = Number(sys.mem_used_mb || 0);
+  const memTotal = Number(sys.mem_total_mb || 0);
+  const sr = Number(sys.sample_rate || 48000);
+  const bs = Number(sys.buffer_size || 128);
+
+  const xrPart = xruns > 0 ? ` · ${xruns} XR` : "";
+  hwSummaryEl.textContent = `DSP ${dsp.toFixed(0)}% · ${temp.toFixed(0)}°C${xrPart}`;
+  hwSettingsBtn.dataset.warn = dsp >= 65 || temp >= 70 || xruns > 0 ? "true" : "false";
+  hwSettingsBtn.dataset.crit = dsp >= 85 || temp >= 82 ? "true" : "false";
+
+  mDspEl.textContent = `${dsp.toFixed(1)}%`;
+  mDspBar.style.width = `${Math.min(100, dsp)}%`;
+  mDspBar.dataset.warn = dsp >= 65 ? "true" : "false";
+  mDspBar.dataset.crit = dsp >= 85 ? "true" : "false";
+
+  mCpuEl.textContent = `${cpu.toFixed(1)}%`;
+  mCpuBar.style.width = `${Math.min(100, cpu)}%`;
+  mCpuBar.dataset.warn = cpu >= 70 ? "true" : "false";
+  mCpuBar.dataset.crit = cpu >= 90 ? "true" : "false";
+
+  mTempEl.textContent = temp > 0 ? `${temp.toFixed(1)} °C` : "-- °C";
+  mMemEl.textContent = memTotal > 0 ? `${memUsed} / ${memTotal} MB` : "--";
+  const latencyMs = sr > 0 ? ((bs / sr) * 1000).toFixed(1) : "--";
+  mAudioEl.textContent = `${(sr / 1000).toFixed(0)} kHz / ${bs} (${latencyMs} ms)`;
+  mXrunsEl.textContent = String(xruns);
+
+  if (document.activeElement !== hpGainInput && sys.headphone_gain !== undefined) {
+    hpGainInput.value = String(sys.headphone_gain);
+    hpGainVal.textContent = `${sys.headphone_gain} / 15`;
+  }
+  if (document.activeElement !== inLStageInput && sys.input_l_stage !== undefined) {
+    inLStageInput.value = String(sys.input_l_stage);
+    inLStageVal.textContent = `Stage ${sys.input_l_stage}`;
+  }
+  if (document.activeElement !== inRStageInput && sys.input_r_stage !== undefined) {
+    inRStageInput.value = String(sys.input_r_stage);
+    inRStageVal.textContent = `Stage ${sys.input_r_stage}`;
+  }
+  if (sys.os_version) {
+    sysOsVerEl.textContent = sys.os_version;
+  }
+  if (sys.system_rev || sys.controller_rev) {
+    sysRevsEl.textContent = `sys ${sys.system_rev || "?"} · hmi ${sys.controller_rev || "?"}`;
+  }
+}
+
 function applySnapshot(snap) {
   if (!snap) return;
+
+  if (snap.system) {
+    applySystemTelemetry(snap.system);
+  }
 
   if (snap.hmi_connected) {
     setLinkState("live", "DWARF LIVE", "MOD Dwarf hardware connected");
@@ -332,6 +411,7 @@ function wireCanvasEvents() {
   const canForwardKey = (ev) =>
     document.activeElement === canvas &&
     !saveDialog.open &&
+    !settingsDialog.open &&
     !ev.metaKey &&
     !ev.ctrlKey &&
     !ev.altKey;
@@ -463,7 +543,68 @@ function wireUiChrome() {
     saveDialog.addEventListener("click", (ev) => {
       if (ev.target === saveDialog) saveDialog.close();
     });
+    settingsDialog.addEventListener("click", (ev) => {
+      if (ev.target === settingsDialog) settingsDialog.close();
+    });
   }
+
+  hwSettingsBtn.addEventListener("click", () => {
+    settingsDialog.showModal();
+  });
+  settingsClose.addEventListener("click", () => settingsDialog.close());
+
+  resetXrunsBtn.addEventListener("click", async () => {
+    const res = await postJson("/api/system/reset-xruns", {});
+    if (res.ok) {
+      mXrunsEl.textContent = "0";
+      setNotice("XRUN counter reset", "ok", 2000);
+    } else {
+      setNotice(`Reset XRUNs failed (${res.error})`, "error", 3500);
+    }
+  });
+
+  const wireGain = (inputEl, valEl, control, fmt) => {
+    inputEl.addEventListener("input", () => {
+      valEl.textContent = fmt(Number(inputEl.value));
+    });
+    inputEl.addEventListener("change", async () => {
+      const value = Number(inputEl.value);
+      const res = await postJson("/api/system/audio-gain", { control, value });
+      if (!res.ok) {
+        setNotice(`Audio gain failed (${res.error})`, "error", 3500);
+      }
+    });
+  };
+  wireGain(hpGainInput, hpGainVal, "headphone", (v) => `${v} / 15`);
+  wireGain(inLStageInput, inLStageVal, "input_l", (v) => `Stage ${v}`);
+  wireGain(inRStageInput, inRStageVal, "input_r", (v) => `Stage ${v}`);
+
+  enterUpdateBtn.addEventListener("click", async () => {
+    if (!window.confirm("Switch MOD Dwarf into USB Update / Restore Mode? Audio will stop.")) {
+      return;
+    }
+    const res = await postJson("/api/system/enter-update-mode", {});
+    if (res.ok) {
+      settingsDialog.close();
+      setNotice("MOD Dwarf entering USB Update Mode…", "ok", 0);
+    } else {
+      setNotice(`Update mode failed: ${res.error}`, "error", 4500);
+    }
+  });
+
+  rebootBtn.addEventListener("click", async () => {
+    if (!window.confirm("Reboot MOD Dwarf now? Audio will interrupt for ~15 seconds.")) {
+      return;
+    }
+    const res = await postJson("/api/system/reboot", {});
+    if (res.ok) {
+      settingsDialog.close();
+      setLinkState("reconnecting", "REBOOTING…", "MOD Dwarf is rebooting…");
+      setNotice("MOD Dwarf rebooting…", "neutral", 0);
+    } else {
+      setNotice(`Reboot failed: ${res.error}`, "error", 4500);
+    }
+  });
 
   saveForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();

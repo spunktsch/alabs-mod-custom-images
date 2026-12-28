@@ -24,7 +24,28 @@ pub enum WebAction {
     SetDrumPattern { json: String },
     SetDrumConfig { json: String },
     UploadDrumMidi { filename: String, bytes: Vec<u8> },
+    ResetXruns,
+    SetAudioGain { control: String, value: u8 },
+    Reboot,
     EnterUpdateMode,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebSystemTelemetry {
+    pub dsp_load_pct: f32,
+    pub cpu_pct: f32,
+    pub temp_c: f32,
+    pub mem_used_mb: u32,
+    pub mem_total_mb: u32,
+    pub xruns: u32,
+    pub sample_rate: u32,
+    pub buffer_size: u32,
+    pub headphone_gain: u8,
+    pub input_l_stage: u8,
+    pub input_r_stage: u8,
+    pub os_version: String,
+    pub system_rev: String,
+    pub controller_rev: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -84,6 +105,7 @@ pub struct WebStateSnapshot {
     pub gate: WebGateTelemetry,
     pub tuner: WebTunerTelemetry,
     pub drums: WebDrumTelemetry,
+    pub system: WebSystemTelemetry,
     pub version: u64,
 }
 
@@ -97,6 +119,12 @@ struct ParamBody {
 struct DrumAuditionBody {
     pad: usize,
     velocity: u8,
+}
+
+#[derive(Deserialize)]
+struct AudioGainBody {
+    control: String,
+    value: u8,
 }
 
 #[derive(Deserialize)]
@@ -334,6 +362,34 @@ fn handle_connection(
             };
             let _ = action_tx.send(WebAction::UploadDrumMidi { filename, bytes: body });
             write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+        }
+        ("POST", "/api/system/reset-xruns") => {
+            let _ = action_tx.send(WebAction::ResetXruns);
+            write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+        }
+        ("POST", "/api/system/audio-gain") => match serde_json::from_slice::<AudioGainBody>(&body) {
+            Ok(req) => {
+                let _ = action_tx.send(WebAction::SetAudioGain {
+                    control: req.control,
+                    value: req.value,
+                });
+                write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+            }
+            Err(_) => write_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                b"{\"ok\":false,\"error\":\"invalid audio gain\"}",
+            ),
+        },
+        ("POST", "/api/system/reboot") => {
+            let _ = action_tx.send(WebAction::Reboot);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                b"{\"ok\":true,\"action\":\"reboot\"}",
+            );
         }
         ("POST", "/api/system/enter-update-mode") => {
             let connected = shared_state.lock().unwrap().hmi_connected;

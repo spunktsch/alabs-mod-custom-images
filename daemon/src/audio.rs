@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -13,7 +13,8 @@ pub enum RunningAudio {
     },
     #[cfg(feature = "jack")]
     Jack {
-        _client: jack::AsyncClient<(), JackProcessHandler>,
+        client: jack::AsyncClient<JackNotifications, JackProcessHandler>,
+        xruns: Arc<AtomicU32>,
     },
 }
 
@@ -78,8 +79,12 @@ impl RunningAudio {
             out_l,
             out_r,
         };
+        let xruns = Arc::new(AtomicU32::new(0));
+        let notifications = JackNotifications {
+            xruns: xruns.clone(),
+        };
         let active = client
-            .activate_async((), handler)
+            .activate_async(notifications, handler)
             .map_err(|e| format!("failed to activate JACK client: {e}"))?;
 
         let actual_name = active.as_client().name();
@@ -95,7 +100,31 @@ impl RunningAudio {
             }
         }
 
-        Ok((Self::Jack { _client: active }, sr, bs))
+        Ok((Self::Jack { client: active, xruns }, sr, bs))
+    }
+
+    pub fn dsp_load_pct(&self) -> f32 {
+        match self {
+            Self::Dummy { .. } => 0.0,
+            #[cfg(feature = "jack")]
+            Self::Jack { client, .. } => client.as_client().cpu_load(),
+        }
+    }
+
+    pub fn xruns(&self) -> u32 {
+        match self {
+            Self::Dummy { .. } => 0,
+            #[cfg(feature = "jack")]
+            Self::Jack { xruns, .. } => xruns.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn reset_xruns(&self) {
+        match self {
+            Self::Dummy { .. } => {}
+            #[cfg(feature = "jack")]
+            Self::Jack { xruns, .. } => xruns.store(0, Ordering::Relaxed),
+        }
     }
 
     pub fn stop(mut self) {
@@ -109,6 +138,19 @@ impl RunningAudio {
             #[cfg(feature = "jack")]
             Self::Jack { .. } => {}
         }
+    }
+}
+
+#[cfg(feature = "jack")]
+pub struct JackNotifications {
+    xruns: Arc<AtomicU32>,
+}
+
+#[cfg(feature = "jack")]
+impl jack::NotificationHandler for JackNotifications {
+    fn xrun(&mut self, _: &jack::Client) -> jack::Control {
+        self.xruns.fetch_add(1, Ordering::Relaxed);
+        jack::Control::Continue
     }
 }
 
