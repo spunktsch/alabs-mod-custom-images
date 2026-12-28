@@ -1,4 +1,4 @@
-import initUi, { WebUiApp } from "./pkg/aidadx_web.js";
+import initUi, { WebUiApp } from "./pkg/aidadx_web.js?v=2";
 
 const statusEl = document.getElementById("status");
 const pillEl = document.getElementById("dwarf-pill");
@@ -18,6 +18,8 @@ const dropOverlay = document.getElementById("drop-overlay");
 
 let ui = null;
 let dragDepth = 0;
+const recentLocalEdits = new Map();
+const lastRemoteParams = new Map();
 
 function setStatus(msg) {
   statusEl.textContent = msg;
@@ -38,6 +40,8 @@ async function postJson(url, payload) {
 
 function sendParam(id, value) {
   if (!Number.isFinite(value)) return;
+  recentLocalEdits.set(id, performance.now());
+  lastRemoteParams.set(id, value);
   postJson("/api/param", { id, value });
 }
 
@@ -101,9 +105,18 @@ function applySnapshot(snap) {
   }
 
   if (snap.params) {
+    const now = performance.now();
     for (const [k, v] of Object.entries(snap.params)) {
       const id = Number(k);
       const val = Number(v);
+      const editedAt = recentLocalEdits.get(id);
+      if (editedAt !== undefined && now - editedAt < 250) {
+        continue;
+      }
+      if (lastRemoteParams.get(id) === val) {
+        continue;
+      }
+      lastRemoteParams.set(id, val);
       if (id === 17) {
         ui.set_bypass(val >= 0.5);
       } else if (id <= 23) {
@@ -235,6 +248,7 @@ function wireUiChrome() {
   });
 
   rigSelect.addEventListener("change", async () => {
+    lastRemoteParams.clear();
     const updated = await postJson("/api/rig/select", { index: Number(rigSelect.value) || 0 });
     if (updated) applySnapshot(updated);
   });
