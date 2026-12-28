@@ -1,0 +1,19 @@
+[package]
+name = "aidadx-dwarf-daemon"
+version = "0.1.0"
+edition = "2021"
+description = "Dedicated native Rust JACK audio daemon for AIDA-X OS on MOD Dwarf"
+
+[features]
+default = []
+jack = ["dep:jack"]
+
+[dependencies]
+aidadx_core = { path = "../../AIDA-X/crates/aidadx_core" }
+rtrb = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jack = { version = "0.13", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
