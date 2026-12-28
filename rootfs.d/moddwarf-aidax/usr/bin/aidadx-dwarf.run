@@ -1,0 +1,24 @@
+#!/bin/sh
+
+SKIP_HW_DESC_INIT=1
+if [ -r /etc/mod-hardware-descriptor.env ]; then
+    . /etc/mod-hardware-descriptor.env || true
+fi
+if [ -r /mnt/config/environment.sh ]; then
+    . /mnt/config/environment.sh || true
+fi
+
+# Official MOD Dwarf /etc/mod-hardware-descriptor.env defines:
+#   HMI_SERIAL_PORT=/dev/ttyS1, HMI_BAUD_RATE=1500000
+#   (while /dev/ttyS3 is SYSTEM_SERIAL_PORT owned by mod-system-control)
+HMI_ADDR="${MOD_HMI_SERIAL_PORT:-${HMI_SERIAL_PORT:-/dev/ttyS1}}"
+HMI_BAUD="${MOD_HMI_BAUD_RATE:-${HMI_BAUD_RATE:-1500000}}"
+HTTP_PORT="${MOD_DEVICE_WEBSERVER_PORT:-80}"
+
+exec /usr/bin/aidadx-dwarf-daemon \
+  --hmi-addr "${HMI_ADDR}" \
+  --hmi-baud "${HMI_BAUD}" \
+  --http-addr "0.0.0.0:${HTTP_PORT}" \
+  --webui-dir /usr/share/aidax/webui \
+  --data-dir /data/aidax \
+  --swapped-channels

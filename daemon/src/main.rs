@@ -27,6 +27,7 @@ use crate::web::{spawn_http_server, WebAction, WebStateSnapshot};
 
 struct Config {
     hmi_addr: Option<String>,
+    hmi_baud: u32,
     http_addr: Option<String>,
     webui_dir: PathBuf,
     data_dir: PathBuf,
@@ -41,6 +42,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             hmi_addr: None,
+            hmi_baud: crate::hmi::DEFAULT_HMI_BAUD,
             http_addr: None,
             webui_dir: PathBuf::from("../../AIDA-X/docs/ui-preview"),
             data_dir: PathBuf::from("./aidax-data"),
@@ -61,6 +63,12 @@ fn parse_args() -> Result<Config, String> {
             "--hmi-addr" => {
                 let val = args.next().ok_or("--hmi-addr requires a value")?;
                 cfg.hmi_addr = if val == "none" { None } else { Some(val) };
+            }
+            "--hmi-baud" => {
+                let val = args.next().ok_or("--hmi-baud requires a baud rate")?;
+                cfg.hmi_baud = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --hmi-baud '{val}'"))?;
             }
             "--http-addr" => {
                 let val = args.next().ok_or("--http-addr requires host:port")?;
@@ -101,6 +109,7 @@ fn parse_args() -> Result<Config, String> {
                      \n\
                      OPTIONS:\n\
                        --hmi-addr <ADDR>      tcp://127.0.0.1:9900, /dev/ttyS3, or none\n\
+                       --hmi-baud <RATE>      Serial baud rate for HMI UART (default: 1500000)\n\
                        --http-addr <ADDR>     0.0.0.0:8080 or none (Companion Web UI)\n\
                        --webui-dir <PATH>     Path to AIDA-X Web UI assets\n\
                        --data-dir <PATH>      Directory for rigs/, models/, irs/\n\
@@ -269,7 +278,7 @@ fn main() {
     };
 
     let mut hmi = cfg.hmi_addr.as_deref().map(|addr| {
-        let mut transport = HmiTransport::connect(addr).unwrap_or_else(|e| {
+        let mut transport = HmiTransport::connect(addr, cfg.hmi_baud).unwrap_or_else(|e| {
             eprintln!("[aidadx-daemon] {e}");
             std::process::exit(1);
         });
@@ -429,6 +438,20 @@ fn main() {
                         eprintln!("[aidadx-web<-] uploaded cabinet IR '{filename}' ({} bytes)", bytes.len());
                     }
                 }
+                WebAction::EnterUpdateMode => {
+                    eprintln!("[aidadx-web<-] entering MOD Dwarf update/restore mode (sync + CMD_RESTORE)");
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::sync();
+                    }
+                    if let Some(t) = hmi.as_mut() {
+                        if let Err(e) = t.send_restore() {
+                            eprintln!("[aidadx-daemon] failed to send CMD_RESTORE to HMI: {e}");
+                        }
+                    } else {
+                        eprintln!("[aidadx-daemon] warning: EnterUpdateMode requested without HMI connection");
+                    }
+                }
             }
         }
 
@@ -517,7 +540,8 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("[aidadx-daemon] HMI error: {e}");
-                    break;
+                    running_audio.stop();
+                    std::process::exit(1);
                 }
             }
         } else {
