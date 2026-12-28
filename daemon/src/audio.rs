@@ -166,6 +166,17 @@ pub struct JackProcessHandler {
 #[cfg(feature = "jack")]
 impl jack::ProcessHandler for JackProcessHandler {
     fn process(&mut self, _: &jack::Client, ps: &jack::ProcessScope) -> jack::Control {
+        // Enable ARM64 hardware Flush-to-Zero (FPCR.FZ, bit 24) on the RT audio thread
+        // so Cortex-A35 never takes subnormal stalls inside IIR/reverb feedback loops.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let mut fpcr: u64;
+            core::arch::asm!("mrs {0}, fpcr", out(reg) fpcr, options(nomem, nostack));
+            if (fpcr & (1 << 24)) == 0 {
+                fpcr |= 1 << 24;
+                core::arch::asm!("msr fpcr, {0}", in(reg) fpcr, options(nomem, nostack));
+            }
+        }
         let src_l = self.in_l.as_slice(ps);
         let src_r = self.in_r.as_slice(ps);
         let dst_l = self.out_l.as_mut_slice(ps);
