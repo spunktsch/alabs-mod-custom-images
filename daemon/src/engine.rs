@@ -147,6 +147,22 @@ impl DwarfEngineHandle {
             .request_cabinet(cab_src, self.sample_rate, true);
     }
 
+    /// Queues a neural model file from disk on the off-RT background loader.
+    pub fn load_model_path(&self, path: std::path::PathBuf) {
+        self.loader.request_model(
+            FileSource::Path(path),
+            self.params.param1,
+            self.params.param2,
+            true,
+        );
+    }
+
+    /// Queues a cabinet IR file from disk on the off-RT background loader.
+    pub fn load_cabinet_path(&self, path: std::path::PathBuf) {
+        self.loader
+            .request_cabinet(FileSource::Path(path), self.sample_rate, true);
+    }
+
     /// Returns the latest `(meter_in_db, meter_out_db)` peak telemetry from the audio thread.
     pub fn take_meters(&self) -> (f32, f32) {
         self.outputs.take_meters()
