@@ -502,7 +502,13 @@ if [ "$PLATFORM" = "moddwarf-new" ] && [[ "$VERSION" == aidax* ]]; then
 		exit 1
 	}
 
-	AIDAX_WEBUI_DIR="${AIDAX_WEBUI_DIR:-$ALABS_ROOT/../AIDA-X/docs/ui-preview}"
+	if [ -z "${AIDAX_WEBUI_DIR:-}" ]; then
+		if [ -f "$ALABS_ROOT/webui/index.html" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/webui"
+		else
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../AIDA-X/docs/ui-preview"
+		fi
+	fi
 	if [ ! -f "$AIDAX_WEBUI_DIR/index.html" ]; then
 		echo "    [ERR] AIDA-X Web UI not found at $AIDAX_WEBUI_DIR (set AIDAX_WEBUI_DIR)"
 		exit 1

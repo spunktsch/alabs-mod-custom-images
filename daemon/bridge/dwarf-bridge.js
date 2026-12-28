@@ -186,11 +186,53 @@
       }
 
       if (snap.params) {
+        const ui = window.__aidaxUI;
+        if (ui) {
+          Object.entries(KNOB_TO_ID).forEach(([key, paramId]) => {
+            if (snap.params[paramId] !== undefined) {
+              ui.setKnob(key, Number(snap.params[paramId]));
+            }
+          });
+          ui.setFlags({
+            globalBypass: snap.params[17] !== undefined ? snap.params[17] >= 0.5 : undefined,
+            netBypass: snap.params[2] !== undefined ? snap.params[2] >= 0.5 : undefined,
+            eqBypass: snap.params[3] !== undefined ? snap.params[3] >= 0.5 : undefined,
+            cabBypass: snap.params[16] !== undefined ? snap.params[16] >= 0.5 : undefined,
+            dcBlocker: snap.params[20] !== undefined ? snap.params[20] >= 0.5 : undefined,
+            eqPos: snap.params[4] !== undefined ? (snap.params[4] >= 0.5 ? "PRE" : "POST") : undefined,
+            mType: snap.params[10] !== undefined ? (snap.params[10] >= 0.5 ? "BP" : "PEAK") : undefined
+          });
+          if (snap.model_input_size !== undefined) {
+            ui.setModelInputSize(Number(snap.model_input_size));
+          }
+          if (snap.meter_in_pct !== undefined || snap.meter_out_pct !== undefined) {
+            ui.setLiveMeters(Number(snap.meter_in_pct || 0), Number(snap.meter_out_pct || 0), !!snap.meter_clip);
+          }
+        }
+
+        const setStagePressed = (domId, bypassParamId) => {
+          const el = document.getElementById(domId);
+          if (el && snap.params[bypassParamId] !== undefined) {
+            el.setAttribute("aria-pressed", Number(snap.params[bypassParamId]) < 0.5 ? "true" : "false");
+          }
+        };
+        setStagePressed("node-gate", 24);
+        setStagePressed("node-delay", 40);
+        setStagePressed("node-reverb", 56);
+
         Object.entries(TRIM_TO_ID).forEach(([domId, paramId]) => {
           const el = document.getElementById(domId);
           if (el && snap.params[paramId] !== undefined) {
             el.value = String(snap.params[paramId]);
             el.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        });
+
+        document.querySelectorAll("input.ft-slider[data-param-id]").forEach((el) => {
+          const paramId = Number(el.dataset.paramId);
+          if (snap.params[paramId] !== undefined) {
+            el.value = String(snap.params[paramId]);
+            if (ui && ui.formatFxReadout) ui.formatFxReadout(el);
           }
         });
       }
@@ -224,16 +266,23 @@
     bindToggle("sw-power-on", 17, (el) => (el.getAttribute("aria-checked") === "true" ? 0.0 : 1.0));
     bindToggle("sw-pre-post", 4, (el) => (el.getAttribute("aria-checked") === "true" ? 1.0 : 0.0));
     bindToggle("sw-peak-bp", 10, (el) => (el.getAttribute("aria-checked") === "true" ? 0.0 : 1.0));
+    bindToggle("node-gate", 24, (el) => (el.getAttribute("aria-pressed") === "true" ? 0.0 : 1.0));
     bindToggle("node-neural-amp", 2, (el) => (el.getAttribute("aria-pressed") === "true" ? 0.0 : 1.0));
     bindToggle("node-tone-eq", 3, (el) => (el.getAttribute("aria-pressed") === "true" ? 0.0 : 1.0));
     bindToggle("ft-eq-toggle", 3, (el) => (el.getAttribute("aria-pressed") === "true" ? 0.0 : 1.0));
     bindToggle("node-cab-ir", 16, (el) => (el.getAttribute("aria-pressed") === "true" ? 0.0 : 1.0));
+    bindToggle("node-delay", 40, (el) => (el.getAttribute("aria-pressed") === "true" ? 0.0 : 1.0));
+    bindToggle("node-reverb", 56, (el) => (el.getAttribute("aria-pressed") === "true" ? 0.0 : 1.0));
     bindToggle("ft-dc-toggle", 20, (el) => (el.getAttribute("aria-pressed") === "true" ? 1.0 : 0.0));
 
-    // 3. Fine-Tune sliders
+    // 3. Fine-Tune & FX sliders (GATE 25..29, DELAY 42..48, REVERB 59..63)
     Object.entries(TRIM_TO_ID).forEach(([domId, paramId]) => {
       const el = document.getElementById(domId);
       if (!el) return;
+      el.addEventListener("input", () => sendParam(paramId, Number(el.value)));
+    });
+    document.querySelectorAll("input.ft-slider[data-param-id]").forEach((el) => {
+      const paramId = Number(el.dataset.paramId);
       el.addEventListener("input", () => sendParam(paramId, Number(el.value)));
     });
 
