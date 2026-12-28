@@ -218,7 +218,12 @@ if [[ "$TARGET_MODE" == "aarch64" ]]; then
     export AR_aarch64_unknown_linux_gnu="$AR_BIN"
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$CC_BIN"
 
-    EXTRA_RUSTFLAGS="-C target-cpu=cortex-a35 -C link-arg=-Wl,--wrap=getrandom"
+    EXTRA_RUSTFLAGS="-C target-cpu=cortex-a35 -C target-feature=+neon -C link-arg=-Wl,--wrap=getrandom"
+    # Tune C/C++ DSP backends (RTNeural/Eigen, Aether, Taj Mahal) specifically for
+    # Rockchip PX30's in-order 4x Cortex-A35 pipeline + 128-bit ARM NEON FMA.
+    DWARF_C_OPT="-O3 -mcpu=cortex-a35 -mtune=cortex-a35 -fno-math-errno -fno-trapping-math -ffp-contract=fast -fomit-frame-pointer"
+    export CFLAGS_aarch64_unknown_linux_gnu="$DWARF_C_OPT ${CFLAGS_aarch64_unknown_linux_gnu:-}"
+    export CXXFLAGS_aarch64_unknown_linux_gnu="$DWARF_C_OPT ${CXXFLAGS_aarch64_unknown_linux_gnu:-}"
     if [[ -n "$SYSROOT" ]]; then
         if [[ ! -d "$SYSROOT" ]]; then
             echo "[ERR] Specified --sysroot / BUILDROOT_SYSROOT directory does not exist: '$SYSROOT'" >&2

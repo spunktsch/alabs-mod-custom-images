@@ -32,21 +32,24 @@ pub struct DwarfAudioProcessor {
 
 impl DwarfAudioProcessor {
     /// Drains any pending parameter updates and processes one stereo block in place.
-    /// Real-time safe (zero allocations/frees).
+    /// Real-time safe (zero allocations/frees). Batches multiple queued updates so
+    /// filter/DSP coefficients are recomputed at most once per audio block.
     #[inline]
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let mut pending_params: Option<ParamSnapshot> = None;
         while let Ok(cmd) = self.cmd_rx.pop() {
             match cmd {
                 ParamCommand::SetCanonical { id, value } => {
-                    let mut p = *self.engine.params();
-                    if apply_canonical_param(&mut p, id, value) {
-                        self.engine.set_params(&p);
-                    }
+                    let p = pending_params.get_or_insert_with(|| *self.engine.params());
+                    let _ = apply_canonical_param(p, id, value);
                 }
                 ParamCommand::SetSnapshot(snapshot) => {
-                    self.engine.set_params(&snapshot);
+                    pending_params = Some(snapshot);
                 }
             }
+        }
+        if let Some(next) = pending_params {
+            self.engine.set_params(&next);
         }
 
         if self.swapped_channels {
