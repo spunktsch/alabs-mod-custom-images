@@ -502,6 +502,7 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
     let header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
+         Cache-Control: no-cache\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n",
         body.len()
