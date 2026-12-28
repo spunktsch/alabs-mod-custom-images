@@ -18,6 +18,16 @@ pub enum WebAction {
     SetParam { id: u32, value: f32 },
     SelectRig { index: usize },
     SaveRig { name: String },
+    ImportRig {
+        name: String,
+        slug: String,
+        activate: bool,
+        params: BTreeMap<u32, f32>,
+        model_filename: Option<String>,
+        model_bytes: Option<Vec<u8>>,
+        cabinet_filename: Option<String>,
+        cabinet_bytes: Option<Vec<u8>>,
+    },
     UploadModel { filename: String, bytes: Vec<u8> },
     UploadCabinet { filename: String, bytes: Vec<u8> },
     DrumAudition { pad: usize, velocity: u8 },
@@ -25,14 +35,27 @@ pub enum WebAction {
     SetDrumConfig { json: String },
     UploadDrumMidi { filename: String, bytes: Vec<u8> },
     ResetXruns,
+    ResetCpuPeak,
     SetAudioGain { control: String, value: u8 },
+    SetInputGainDb { channel: String, gain_db: f32 },
     Reboot,
     EnterUpdateMode,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebBlockCpuEntry {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub cpu_pct: f32,
+    pub peak_pct: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WebSystemTelemetry {
     pub dsp_load_pct: f32,
+    pub dsp_peak_pct: f32,
+    pub block_cpu: Vec<WebBlockCpuEntry>,
     pub cpu_pct: f32,
     pub temp_c: f32,
     pub mem_used_mb: u32,
@@ -43,6 +66,17 @@ pub struct WebSystemTelemetry {
     pub headphone_gain: u8,
     pub input_l_stage: u8,
     pub input_r_stage: u8,
+    /// MOD OS 1.15 RC2 real-world analog input gain (`0.0..=+24.0 dB` in `0.5 dB` steps).
+    pub input_l_gain_db: f32,
+    pub input_r_gain_db: f32,
+    /// Maximum analog input headroom in dBu (`+12.0 dBu - gain_db`).
+    pub input_l_max_dbu: f32,
+    pub input_r_max_dbu: f32,
+    /// Maximum analog line output level in dBu (`+12.0 dBu`).
+    pub output_max_dbu: f32,
+    /// Live input/output levels in dBFS (`-96.0..=0.0`).
+    pub in_level_db: f32,
+    pub out_level_db: f32,
     pub os_version: String,
     pub system_rev: String,
     pub controller_rev: String,
@@ -128,6 +162,12 @@ struct AudioGainBody {
 }
 
 #[derive(Deserialize)]
+struct InputGainDbBody {
+    channel: String,
+    gain_db: f32,
+}
+
+#[derive(Deserialize)]
 struct SelectRigBody {
     index: usize,
 }
@@ -135,6 +175,63 @@ struct SelectRigBody {
 #[derive(Deserialize)]
 struct SaveRigBody {
     name: String,
+}
+
+#[derive(Deserialize)]
+struct ImportRigBody {
+    name: String,
+    #[serde(default)]
+    slug: String,
+    #[serde(default = "default_true")]
+    activate_immediately: bool,
+    #[serde(default)]
+    legacy_params: BTreeMap<u32, f32>,
+    #[serde(default)]
+    extended_params: BTreeMap<u32, f32>,
+    #[serde(default)]
+    model_filename: Option<String>,
+    #[serde(default)]
+    model_json: Option<String>,
+    #[serde(default)]
+    cabinet_filename: Option<String>,
+    #[serde(default)]
+    cabinet_wav_base64: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.len() % 4 != 0 {
+        return Err("invalid base64 length");
+    }
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for chunk in cleaned.chunks_exact(4) {
+        let v0 = val(chunk[0]).ok_or("invalid base64")?;
+        let v1 = val(chunk[1]).ok_or("invalid base64")?;
+        out.push((v0 << 2) | (v1 >> 4));
+        if chunk[2] != b'=' {
+            let v2 = val(chunk[2]).ok_or("invalid base64")?;
+            out.push((v1 << 4) | (v2 >> 2));
+            if chunk[3] != b'=' {
+                let v3 = val(chunk[3]).ok_or("invalid base64")?;
+                out.push((v2 << 6) | v3);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Spawns a lightweight, zero-async-runtime HTTP/1.1 + SSE server serving the upstream
@@ -273,6 +370,61 @@ fn handle_connection(
             }
             _ => write_response(&mut stream, "400 Bad Request", "application/json", b"{\"error\":\"invalid name\"}"),
         },
+        ("POST", "/api/rigs/import") => match serde_json::from_slice::<ImportRigBody>(&body) {
+            Ok(req) if !req.name.trim().is_empty() => {
+                let activate = if query.split('&').any(|kv| kv == "activate=0" || kv == "activate=false") {
+                    false
+                } else if query.split('&').any(|kv| kv == "activate=1" || kv == "activate=true") {
+                    true
+                } else {
+                    req.activate_immediately
+                };
+                let mut params = req.legacy_params;
+                for (id, val) in req.extended_params {
+                    if id != 76 && val.is_finite() {
+                        params.insert(id, val);
+                    }
+                }
+                let cabinet_bytes = match req.cabinet_wav_base64.as_deref() {
+                    Some(b64) => match decode_base64(b64) {
+                        Ok(b) => Some(b),
+                        Err(e) => {
+                            let err = format!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                            write_response(&mut stream, "400 Bad Request", "application/json", err.as_bytes());
+                            return;
+                        }
+                    },
+                    None => None,
+                };
+                let model_bytes = req.model_json.map(|s| s.into_bytes());
+                let name = req.name.trim().to_string();
+                let slug = req.slug.trim().to_string();
+                let _ = action_tx.send(WebAction::ImportRig {
+                    name: name.clone(),
+                    slug,
+                    activate,
+                    params,
+                    model_filename: req.model_filename,
+                    model_bytes,
+                    cabinet_filename: req.cabinet_filename,
+                    cabinet_bytes,
+                });
+                thread::sleep(Duration::from_millis(80));
+                let resp = serde_json::json!({
+                    "ok": true,
+                    "activated": activate,
+                    "message": format!("Rig '{name}' live on MOD Dwarf"),
+                })
+                .to_string();
+                write_response(&mut stream, "200 OK", "application/json", resp.as_bytes());
+            }
+            _ => write_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                b"{\"ok\":false,\"error\":\"invalid rig import payload\"}",
+            ),
+        },
         ("POST", "/api/upload/model") => {
             let filename = match extract_query_param(query, "name") {
                 Some(name) if name.is_empty() => {
@@ -363,10 +515,44 @@ fn handle_connection(
             let _ = action_tx.send(WebAction::UploadDrumMidi { filename, bytes: body });
             write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
         }
+        ("GET", "/api/system/cpu") => {
+            let json = {
+                let guard = shared_state.lock().unwrap();
+                serde_json::json!({
+                    "dsp_load_pct": guard.system.dsp_load_pct,
+                    "dsp_peak_pct": guard.system.dsp_peak_pct,
+                    "cpu_pct": guard.system.cpu_pct,
+                    "temp_c": guard.system.temp_c,
+                    "xruns": guard.system.xruns,
+                    "blocks": guard.system.block_cpu,
+                })
+                .to_string()
+            };
+            write_response(&mut stream, "200 OK", "application/json", json.as_bytes());
+        }
         ("POST", "/api/system/reset-xruns") => {
             let _ = action_tx.send(WebAction::ResetXruns);
             write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
         }
+        ("POST", "/api/system/reset-cpu-peak") => {
+            let _ = action_tx.send(WebAction::ResetCpuPeak);
+            write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+        }
+        ("POST", "/api/system/input-gain") => match serde_json::from_slice::<InputGainDbBody>(&body) {
+            Ok(req) if req.gain_db.is_finite() => {
+                let _ = action_tx.send(WebAction::SetInputGainDb {
+                    channel: req.channel,
+                    gain_db: req.gain_db,
+                });
+                write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+            }
+            _ => write_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                b"{\"ok\":false,\"error\":\"invalid input gain\"}",
+            ),
+        },
         ("POST", "/api/system/audio-gain") => match serde_json::from_slice::<AudioGainBody>(&body) {
             Ok(req) => {
                 let _ = action_tx.send(WebAction::SetAudioGain {

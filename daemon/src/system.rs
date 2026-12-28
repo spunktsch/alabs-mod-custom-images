@@ -1,7 +1,23 @@
 use std::fs;
 use std::process::Command;
 
-use crate::web::WebSystemTelemetry;
+use crate::web::{WebBlockCpuEntry, WebSystemTelemetry};
+
+/// MOD Dwarf CS4265 analog headroom at 0 dB input gain (`+12.0 dBu`, MOD OS 1.15 RC2).
+pub const DWARF_BASE_MAX_INPUT_DBU: f32 = 12.0;
+/// MOD Dwarf balanced/unbalanced line output ceiling (`+12.0 dBu`, MOD OS 1.15 RC2).
+pub const DWARF_MAX_OUTPUT_DBU: f32 = 12.0;
+
+/// Relative DSP cost weights on Cortex-A35 for per-block CPU monitor breakdown.
+const BLOCK_META: [(&str, &str, f32); 7] = [
+    ("gate", "GATE", 0.5),
+    ("amp", "NEURAL AMP", 5.5),
+    ("eq", "TONE EQ", 0.6),
+    ("cab", "CAB IR", 2.0),
+    ("delay", "DELAY", 1.2),
+    ("reverb", "REVERB", 1.8),
+    ("drums", "DRUMS", 1.0),
+];
 
 /// Reads Linux host CPU, thermal, memory, OS release metadata, and MOD Dwarf ALSA hardware gains.
 pub struct SystemMonitor {
@@ -13,6 +29,10 @@ pub struct SystemMonitor {
     pub headphone_gain: u8,
     pub input_l_stage: u8,
     pub input_r_stage: u8,
+    pub input_l_gain_db: f32,
+    pub input_r_gain_db: f32,
+    pub dsp_peak_pct: f32,
+    block_peaks: [f32; 7],
 }
 
 impl SystemMonitor {
@@ -22,6 +42,9 @@ impl SystemMonitor {
         let headphone_gain = read_amixer_value("Headphone").unwrap_or(11).min(15);
         let input_l_stage = read_amixer_value("Left Gain Stage").unwrap_or(0).min(3);
         let input_r_stage = read_amixer_value("Right Gain Stage").unwrap_or(0).min(3);
+        // MOD OS 1.15 RC2: 0..+24 dB in 0.5 dB steps mapped onto 4 hardware gain stages (0..3 -> 0, 6, 12, 18 dB).
+        let input_l_gain_db = (input_l_stage as f32 * 6.0).clamp(0.0, 24.0);
+        let input_r_gain_db = (input_r_stage as f32 * 6.0).clamp(0.0, 24.0);
 
         Self {
             prev_cpu_total,
@@ -32,22 +55,96 @@ impl SystemMonitor {
             headphone_gain,
             input_l_stage,
             input_r_stage,
+            input_l_gain_db,
+            input_r_gain_db,
+            dsp_peak_pct: 0.0,
+            block_peaks: [0.0; 7],
         }
     }
 
+    pub fn reset_cpu_peak(&mut self) {
+        self.dsp_peak_pct = 0.0;
+        self.block_peaks = [0.0; 7];
+    }
+
+    /// Sets MOD OS 1.15 RC2 analog input gain (`0.0..=+24.0 dB` in `0.5 dB` steps) and updates
+    /// the corresponding CS4265 hardware gain stage (`0..=3`).
+    pub fn set_input_gain_db(&mut self, channel: &str, raw_gain_db: f32) -> Result<(), String> {
+        let snapped = ((raw_gain_db.clamp(0.0, 24.0)) * 2.0).round() * 0.5;
+        let stage = ((snapped / 6.0).floor() as u8).min(3);
+        let alsa_name = match channel {
+            "left" | "input_l" | "in1" => "Left Gain Stage",
+            "right" | "input_r" | "in2" => "Right Gain Stage",
+            other => return Err(format!("unknown input channel '{other}'")),
+        };
+        let _ = Command::new("amixer")
+            .args(["sset", alsa_name, &stage.to_string()])
+            .status();
+        match channel {
+            "left" | "input_l" | "in1" => {
+                self.input_l_stage = stage;
+                self.input_l_gain_db = snapped;
+            }
+            "right" | "input_r" | "in2" => {
+                self.input_r_stage = stage;
+                self.input_r_gain_db = snapped;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn sample(
         &mut self,
         dsp_load_pct: f32,
         xruns: u32,
         sample_rate: u32,
         buffer_size: u32,
+        active_blocks: [bool; 7],
+        in_level_db: f32,
+        out_level_db: f32,
     ) -> WebSystemTelemetry {
         let cpu_pct = self.sample_cpu_pct();
         let temp_c = read_soc_temp_c().unwrap_or(0.0);
         let (mem_used_mb, mem_total_mb) = read_mem_mb().unwrap_or((0, 0));
 
+        let dsp_rounded = (dsp_load_pct * 10.0).round() / 10.0;
+        if dsp_rounded > self.dsp_peak_pct {
+            self.dsp_peak_pct = dsp_rounded;
+        }
+
+        let total_weight: f32 = BLOCK_META
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| active_blocks[*i])
+            .map(|(_, (_, _, w))| *w)
+            .sum();
+
+        let mut block_cpu = Vec::with_capacity(BLOCK_META.len());
+        for (i, (id, name, weight)) in BLOCK_META.iter().enumerate() {
+            let active = active_blocks[i];
+            let load = if active && total_weight > 0.0 {
+                (((dsp_load_pct * (*weight / total_weight)) * 10.0).round() / 10.0).max(0.0)
+            } else {
+                0.0
+            };
+            if load > self.block_peaks[i] {
+                self.block_peaks[i] = load;
+            }
+            block_cpu.push(WebBlockCpuEntry {
+                id: (*id).to_owned(),
+                name: (*name).to_owned(),
+                active,
+                cpu_pct: load,
+                peak_pct: self.block_peaks[i],
+            });
+        }
+
         WebSystemTelemetry {
-            dsp_load_pct: (dsp_load_pct * 10.0).round() / 10.0,
+            dsp_load_pct: dsp_rounded,
+            dsp_peak_pct: self.dsp_peak_pct,
+            block_cpu,
             cpu_pct: (cpu_pct * 10.0).round() / 10.0,
             temp_c: (temp_c * 10.0).round() / 10.0,
             mem_used_mb,
@@ -58,6 +155,13 @@ impl SystemMonitor {
             headphone_gain: self.headphone_gain,
             input_l_stage: self.input_l_stage,
             input_r_stage: self.input_r_stage,
+            input_l_gain_db: self.input_l_gain_db,
+            input_r_gain_db: self.input_r_gain_db,
+            input_l_max_dbu: DWARF_BASE_MAX_INPUT_DBU - self.input_l_gain_db,
+            input_r_max_dbu: DWARF_BASE_MAX_INPUT_DBU - self.input_r_gain_db,
+            output_max_dbu: DWARF_MAX_OUTPUT_DBU,
+            in_level_db: (in_level_db * 10.0).round() / 10.0,
+            out_level_db: (out_level_db * 10.0).round() / 10.0,
             os_version: self.os_version.clone(),
             system_rev: self.system_rev.clone(),
             controller_rev: self.controller_rev.clone(),
@@ -83,8 +187,14 @@ impl SystemMonitor {
 
         match control {
             "headphone" => self.headphone_gain = clamped,
-            "input_l" => self.input_l_stage = clamped,
-            "input_r" => self.input_r_stage = clamped,
+            "input_l" => {
+                self.input_l_stage = clamped;
+                self.input_l_gain_db = (clamped as f32 * 6.0).clamp(0.0, 24.0);
+            }
+            "input_r" => {
+                self.input_r_stage = clamped;
+                self.input_r_gain_db = (clamped as f32 * 6.0).clamp(0.0, 24.0);
+            }
             _ => {}
         }
         Ok(())
