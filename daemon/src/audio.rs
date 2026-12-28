@@ -1,4 +1,6 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(feature = "jack")]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -72,12 +74,19 @@ impl RunningAudio {
             .register_port("out_r", jack::AudioOut::default())
             .map_err(|e| format!("failed to register out_r: {e}"))?;
 
+        // Lock current & future memory pages so the RT audio thread never takes page faults.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let _ = libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE);
+        }
+
         let handler = JackProcessHandler {
             processor,
             in_l,
             in_r,
             out_l,
             out_r,
+            rt_initialized: false,
         };
         let xruns = Arc::new(AtomicU32::new(0));
         let notifications = JackNotifications {
@@ -161,21 +170,41 @@ pub struct JackProcessHandler {
     in_r: jack::Port<jack::AudioIn>,
     out_l: jack::Port<jack::AudioOut>,
     out_r: jack::Port<jack::AudioOut>,
+    rt_initialized: bool,
+}
+
+#[cfg(feature = "jack")]
+impl JackProcessHandler {
+    #[cold]
+    #[inline(never)]
+    fn init_rt_thread(&mut self) {
+        self.rt_initialized = true;
+        // Enable ARM64 hardware Flush-to-Zero (FPCR.FZ, bit 24) + Default-NaN (FPCR.DN, bit 25)
+        // so Cortex-A35 never stalls on subnormals in IIR/reverb feedback paths.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let mut fpcr: u64;
+            core::arch::asm!("mrs {0}, fpcr", out(reg) fpcr, options(nomem, nostack));
+            fpcr |= (1 << 24) | (1 << 25);
+            core::arch::asm!("msr fpcr, {0}", in(reg) fpcr, options(nomem, nostack));
+        }
+        // Pin the JACK audio thread to dedicated Cortex-A35 core 3 on MOD Dwarf
+        // so HTTP/HMI/Loader threads on cores 0..=2 cannot thrash L1/L2 DSP cache.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            libc::CPU_SET(3, &mut set);
+            let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        }
+    }
 }
 
 #[cfg(feature = "jack")]
 impl jack::ProcessHandler for JackProcessHandler {
     fn process(&mut self, _: &jack::Client, ps: &jack::ProcessScope) -> jack::Control {
-        // Enable ARM64 hardware Flush-to-Zero (FPCR.FZ, bit 24) on the RT audio thread
-        // so Cortex-A35 never takes subnormal stalls inside IIR/reverb feedback loops.
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            let mut fpcr: u64;
-            core::arch::asm!("mrs {0}, fpcr", out(reg) fpcr, options(nomem, nostack));
-            if (fpcr & (1 << 24)) == 0 {
-                fpcr |= 1 << 24;
-                core::arch::asm!("msr fpcr, {0}", in(reg) fpcr, options(nomem, nostack));
-            }
+        if !self.rt_initialized {
+            self.init_rt_thread();
         }
         let src_l = self.in_l.as_slice(ps);
         let src_r = self.in_r.as_slice(ps);
