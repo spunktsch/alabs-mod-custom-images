@@ -502,7 +502,30 @@ if [ "$PLATFORM" = "moddwarf-new" ] && [[ "$VERSION" == aidax* ]]; then
 		exit 1
 	}
 
-	AIDAX_WEBUI_DIR="${AIDAX_WEBUI_DIR:-$ALABS_ROOT/../AIDA-X/docs/ui-preview}"
+	if [ -z "${AIDAX_WEBUI_DIR:-}" ]; then
+		if [ -f "$ALABS_ROOT/daemon/target/web-dwarf/pkg/aidadx_web_bg.wasm" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/daemon/target/web-dwarf"
+		elif [ -f "$ALABS_ROOT/../../aida-x-spunktsch/dist/web-dwarf/pkg/aidadx_web_bg.wasm" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../../aida-x-spunktsch/dist/web-dwarf"
+		elif [ -f "$ALABS_ROOT/../aida-x-spunktsch/dist/web-dwarf/pkg/aidadx_web_bg.wasm" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../aida-x-spunktsch/dist/web-dwarf"
+		elif [ -f "$ALABS_ROOT/../AIDA-X/dist/web-dwarf/pkg/aidadx_web_bg.wasm" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../AIDA-X/dist/web-dwarf"
+		elif command -v wasm-bindgen >/dev/null 2>&1 && [ -x "$ALABS_ROOT/scripts/build-dwarf-webui.sh" ]; then
+			echo 'Building AIDA-X Rust WebAssembly UI via scripts/build-dwarf-webui.sh'
+			"$ALABS_ROOT/scripts/build-dwarf-webui.sh" "$ALABS_ROOT/daemon/target/web-dwarf" || {
+				echo '    [ERR] Failed to build AIDA-X Rust WebAssembly UI'
+				exit 1
+			}
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/daemon/target/web-dwarf"
+		elif [ -f "$ALABS_ROOT/../../aida-x-spunktsch/docs/ui-preview/index.html" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../../aida-x-spunktsch/docs/ui-preview"
+		elif [ -f "$ALABS_ROOT/../aida-x-spunktsch/docs/ui-preview/index.html" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../aida-x-spunktsch/docs/ui-preview"
+		else
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../AIDA-X/docs/ui-preview"
+		fi
+	fi
 	if [ ! -f "$AIDAX_WEBUI_DIR/index.html" ]; then
 		echo "    [ERR] AIDA-X Web UI not found at $AIDAX_WEBUI_DIR (set AIDAX_WEBUI_DIR)"
 		exit 1

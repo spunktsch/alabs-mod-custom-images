@@ -120,6 +120,16 @@ verify_dwarf_elf_abi() {
         fi
     done < <(grep -oE 'CXXABI_[0-9]+(\.[0-9]+)+' <<< "$ver_out" | sed 's/^CXXABI_//' | sort -u)
 
+    # Reject undefined getrandom@GLIBC_* imports: MOD Dwarf Buildroot libc-2.27.so
+    # does not export getrandom@@GLIBC_2.25 even though the kernel supports SYS_getrandom.
+    local dyn_syms
+    if dyn_syms="$(readelf --dyn-syms -W "$bin" 2>/dev/null)"; then
+        if grep -qE '[[:space:]]UND[[:space:]]+getrandom@GLIBC_' <<< "$dyn_syms"; then
+            echo "[ERR] ABI violation in '$bin': imports 'getrandom@GLIBC_*' which is missing from MOD Dwarf's Buildroot libc-2.27.so (link with -Wl,--wrap=getrandom)" >&2
+            violations=1
+        fi
+    fi
+
     if [[ "$violations" -ne 0 ]]; then
         echo "[ERR] Refusing to accept ABI-incompatible binary '$bin'." >&2
         echo "      Build inside the MOD Dwarf Buildroot Docker image ('$MOD_DWARF_DOCKER_IMAGE') or pass" >&2
@@ -208,7 +218,7 @@ if [[ "$TARGET_MODE" == "aarch64" ]]; then
     export AR_aarch64_unknown_linux_gnu="$AR_BIN"
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$CC_BIN"
 
-    EXTRA_RUSTFLAGS="-C target-cpu=cortex-a35"
+    EXTRA_RUSTFLAGS="-C target-cpu=cortex-a35 -C link-arg=-Wl,--wrap=getrandom"
     if [[ -n "$SYSROOT" ]]; then
         if [[ ! -d "$SYSROOT" ]]; then
             echo "[ERR] Specified --sysroot / BUILDROOT_SYSROOT directory does not exist: '$SYSROOT'" >&2

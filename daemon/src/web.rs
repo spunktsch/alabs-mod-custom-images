@@ -319,16 +319,20 @@ fn serve_static(mut stream: TcpStream, webui_dir: &Path, req_path: &str) {
 
     if rel == "index.html" {
         let html = String::from_utf8_lossy(&bytes);
-        let injected = if let Some(pos) = html.rfind("</body>") {
-            let mut out = String::with_capacity(html.len() + 48);
-            out.push_str(&html[..pos]);
-            out.push_str("  <script src=\"/dwarf-bridge.js\"></script>\n");
-            out.push_str(&html[pos..]);
-            out
+        if html.contains("data-dwarf-native") {
+            write_response(&mut stream, "200 OK", "text/html; charset=utf-8", &bytes);
         } else {
-            format!("{html}\n<script src=\"/dwarf-bridge.js\"></script>\n")
-        };
-        write_response(&mut stream, "200 OK", "text/html; charset=utf-8", injected.as_bytes());
+            let injected = if let Some(pos) = html.rfind("</body>") {
+                let mut out = String::with_capacity(html.len() + 48);
+                out.push_str(&html[..pos]);
+                out.push_str("  <script src=\"/dwarf-bridge.js\"></script>\n");
+                out.push_str(&html[pos..]);
+                out
+            } else {
+                format!("{html}\n<script src=\"/dwarf-bridge.js\"></script>\n")
+            };
+            write_response(&mut stream, "200 OK", "text/html; charset=utf-8", injected.as_bytes());
+        }
     } else {
         write_response(&mut stream, "200 OK", content_type_for(&safe_path), &bytes);
     }
@@ -356,7 +360,8 @@ fn content_type_for(path: &Path) -> &'static str {
     {
         "html" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
-        "js" => "application/javascript; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "wasm" => "application/wasm",
         "json" => "application/json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
