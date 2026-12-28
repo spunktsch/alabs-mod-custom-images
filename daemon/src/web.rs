@@ -20,7 +20,50 @@ pub enum WebAction {
     SaveRig { name: String },
     UploadModel { filename: String, bytes: Vec<u8> },
     UploadCabinet { filename: String, bytes: Vec<u8> },
+    DrumAudition { pad: usize, velocity: u8 },
+    SetDrumPattern { json: String },
+    SetDrumConfig { json: String },
+    UploadDrumMidi { filename: String, bytes: Vec<u8> },
     EnterUpdateMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebGateTelemetry {
+    pub gain_reduction_db: f32,
+    pub key_level_db: f32,
+    pub state: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WebTunerTelemetry {
+    pub freq_hz: f32,
+    pub cents: f32,
+    pub clarity: f32,
+    pub midi_note: i32,
+    pub locked: bool,
+}
+
+impl Default for WebTunerTelemetry {
+    fn default() -> Self {
+        Self {
+            freq_hz: 0.0,
+            cents: 0.0,
+            clarity: 0.0,
+            midi_note: -1,
+            locked: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebDrumTelemetry {
+    pub playing: bool,
+    pub current_step: u32,
+    pub current_bar: u32,
+    pub beat_pulse_counter: u32,
+    pub count_in_remaining: u32,
+    pub active_voices: u32,
+    pub pad_hit_mask: u32,
 }
 
 /// Shared read-only snapshot served by `GET /api/state` and streamed via `GET /api/events`.
@@ -37,6 +80,9 @@ pub struct WebStateSnapshot {
     pub meter_in_pct: u8,
     pub meter_out_pct: u8,
     pub meter_clip: bool,
+    pub gate: WebGateTelemetry,
+    pub tuner: WebTunerTelemetry,
+    pub drums: WebDrumTelemetry,
     pub version: u64,
 }
 
@@ -44,6 +90,12 @@ pub struct WebStateSnapshot {
 struct ParamBody {
     id: u32,
     value: f32,
+}
+
+#[derive(Deserialize)]
+struct DrumAuditionBody {
+    pad: usize,
+    velocity: u8,
 }
 
 #[derive(Deserialize)]
@@ -226,6 +278,62 @@ fn handle_connection(
             let _ = action_tx.send(WebAction::UploadCabinet { filename, bytes: body });
             write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
         }
+        ("POST", "/api/drum/audition") => match serde_json::from_slice::<DrumAuditionBody>(&body) {
+            Ok(req) => {
+                let _ = action_tx.send(WebAction::DrumAudition {
+                    pad: req.pad,
+                    velocity: req.velocity,
+                });
+                write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+            }
+            Err(_) => write_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                b"{\"error\":\"invalid drum audition\"}",
+            ),
+        },
+        ("POST", "/api/drum/pattern") => match String::from_utf8(body) {
+            Ok(json) if !json.trim().is_empty() => {
+                let _ = action_tx.send(WebAction::SetDrumPattern { json });
+                write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+            }
+            _ => write_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                b"{\"error\":\"invalid drum pattern\"}",
+            ),
+        },
+        ("POST", "/api/drum/config") => match String::from_utf8(body) {
+            Ok(json) if !json.trim().is_empty() => {
+                let _ = action_tx.send(WebAction::SetDrumConfig { json });
+                write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+            }
+            _ => write_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                b"{\"error\":\"invalid drum config\"}",
+            ),
+        },
+        ("POST", "/api/upload/drum-midi") => {
+            let filename = match extract_query_param(query, "name") {
+                Some(name) if name.is_empty() => {
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        b"{\"ok\":false,\"error\":\"invalid filename\"}",
+                    );
+                    return;
+                }
+                Some(name) => name,
+                None => "groove.mid".into(),
+            };
+            let _ = action_tx.send(WebAction::UploadDrumMidi { filename, bytes: body });
+            write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+        }
         ("POST", "/api/system/enter-update-mode") => {
             let connected = shared_state.lock().unwrap().hmi_connected;
             if !connected {
@@ -293,7 +401,7 @@ fn serve_sse(stream: &mut TcpStream, shared_state: &Arc<Mutex<WebStateSnapshot>>
                 break;
             }
         }
-        thread::sleep(Duration::from_millis(80));
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
