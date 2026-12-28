@@ -1,6 +1,6 @@
 ---
 id: TICKET-002
-status: review
+status: done
 priority: critical
 area: daemon
 branch: daemon/ticket-002-rust-jack-daemon
