@@ -12,6 +12,7 @@ const rigNameInput = document.getElementById("rig-name-input");
 const modelInput = document.getElementById("model-input");
 const irInput = document.getElementById("ir-input");
 const midiInput = document.getElementById("midi-input");
+const blockPills = Array.from(document.querySelectorAll(".blk-pill[data-byp-id]"));
 const canvas = document.getElementById("aida-canvas");
 const stage = document.getElementById("stage");
 const dropOverlay = document.getElementById("drop-overlay");
@@ -38,10 +39,18 @@ async function postJson(url, payload) {
   }
 }
 
+function syncBlockPill(id, val) {
+  const pill = blockPills.find((el) => Number(el.dataset.bypId) === id);
+  if (pill) {
+    pill.dataset.on = val < 0.5 ? "true" : "false";
+  }
+}
+
 function sendParam(id, value) {
   if (!Number.isFinite(value)) return;
   recentLocalEdits.set(id, performance.now());
   lastRemoteParams.set(id, value);
+  syncBlockPill(id, value);
   postJson("/api/param", { id, value });
 }
 
@@ -119,6 +128,7 @@ function applySnapshot(snap) {
         continue;
       }
       lastRemoteParams.set(id, val);
+      syncBlockPill(id, val);
       if (id === 17) {
         ui.set_bypass(val >= 0.5);
       } else if (id <= 23) {
@@ -247,6 +257,18 @@ function wireUiChrome() {
     dropOverlay.classList.remove("visible");
     const f = ev.dataTransfer?.files?.[0];
     if (f) uploadFile(f, null);
+  });
+
+  blockPills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const id = Number(pill.dataset.bypId);
+      const nextVal = pill.dataset.on === "true" ? 1.0 : 0.0;
+      sendParam(id, nextVal);
+      if (ui) {
+        if (id <= 23) ui.set_param(id, nextVal);
+        else if (ui.set_extended_param) ui.set_extended_param(id, nextVal);
+      }
+    });
   });
 
   rigSelect.addEventListener("change", async () => {
