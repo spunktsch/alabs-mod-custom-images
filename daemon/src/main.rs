@@ -3,10 +3,13 @@ mod engine;
 mod hmi;
 mod protocol;
 mod rig;
+mod web;
 
 use std::env;
+use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,9 +23,12 @@ use crate::protocol::{
     parse_hmi_frame, tuner_active_id, tuner_mute_id, HmiEvent,
 };
 use crate::rig::{RigPreset, RigStore};
+use crate::web::{spawn_http_server, WebAction, WebStateSnapshot};
 
 struct Config {
     hmi_addr: Option<String>,
+    http_addr: Option<String>,
+    webui_dir: PathBuf,
     data_dir: PathBuf,
     dummy_audio: bool,
     sample_rate: f64,
@@ -35,6 +41,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             hmi_addr: None,
+            http_addr: None,
+            webui_dir: PathBuf::from("../../AIDA-X/docs/ui-preview"),
             data_dir: PathBuf::from("./aidax-data"),
             dummy_audio: cfg!(not(feature = "jack")),
             sample_rate: 48_000.0,
@@ -53,6 +61,14 @@ fn parse_args() -> Result<Config, String> {
             "--hmi-addr" => {
                 let val = args.next().ok_or("--hmi-addr requires a value")?;
                 cfg.hmi_addr = if val == "none" { None } else { Some(val) };
+            }
+            "--http-addr" => {
+                let val = args.next().ok_or("--http-addr requires host:port")?;
+                cfg.http_addr = if val == "none" { None } else { Some(val) };
+            }
+            "--webui-dir" => {
+                let val = args.next().ok_or("--webui-dir requires a path")?;
+                cfg.webui_dir = PathBuf::from(val);
             }
             "--data-dir" => {
                 let val = args.next().ok_or("--data-dir requires a path")?;
@@ -85,6 +101,8 @@ fn parse_args() -> Result<Config, String> {
                      \n\
                      OPTIONS:\n\
                        --hmi-addr <ADDR>      tcp://127.0.0.1:9900, /dev/ttyS3, or none\n\
+                       --http-addr <ADDR>     0.0.0.0:8080 or none (Companion Web UI)\n\
+                       --webui-dir <PATH>     Path to AIDA-X Web UI assets\n\
                        --data-dir <PATH>      Directory for rigs/, models/, irs/\n\
                        --dummy-audio          Run paced dummy audio engine (no JACK required)\n\
                        --sample-rate <HZ>     Sample rate for dummy audio (default: 48000)\n\
@@ -123,6 +141,67 @@ fn midi_note_name(midi: i32) -> String {
     format!("{}{}", NAMES[pc], octave)
 }
 
+fn slugify(name: &str) -> String {
+    let s: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = s.trim_matches('-');
+    if trimmed.is_empty() {
+        "custom-rig".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn refresh_shared_state(
+    shared: &Arc<Mutex<WebStateSnapshot>>,
+    store: &RigStore,
+    rig_paths: &[PathBuf],
+    rig_idx: usize,
+    active_rig: &RigPreset,
+    model_input_size: u32,
+    hmi_connected: bool,
+    meters: (u8, u8, bool),
+) {
+    let rig_names: Vec<String> = rig_paths
+        .iter()
+        .map(|p| {
+            store
+                .load_rig(p)
+                .map(|r| r.name)
+                .unwrap_or_else(|_| p.file_stem().unwrap_or_default().to_string_lossy().into_owned())
+        })
+        .collect();
+    let models = store
+        .list_models()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let cabinets = store
+        .list_irs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+
+    let mut guard = shared.lock().unwrap();
+    guard.active_rig_index = rig_idx;
+    guard.active_rig_name = active_rig.name.clone();
+    guard.rigs = rig_names;
+    guard.models = models;
+    guard.cabinets = cabinets;
+    guard.params = active_rig.params.clone();
+    guard.model_input_size = model_input_size;
+    guard.hmi_connected = hmi_connected;
+    guard.meter_in_pct = meters.0;
+    guard.meter_out_pct = meters.1;
+    guard.meter_clip = meters.2;
+    guard.version = guard.version.wrapping_add(1);
+}
+
 fn main() {
     let cfg = match parse_args() {
         Ok(c) => c,
@@ -136,7 +215,7 @@ fn main() {
         eprintln!("[aidadx-daemon] {e}");
         std::process::exit(1);
     });
-    let rig_paths = store.list_rigs().unwrap_or_default();
+    let mut rig_paths = store.list_rigs().unwrap_or_default();
     let mut rig_idx: usize = 0;
     let mut active_rig = rig_paths
         .get(rig_idx)
@@ -204,9 +283,33 @@ fn main() {
             &active_rig,
             engine_handle.model_input_size(),
         );
-        eprintln!("[aidadx-daemon] connected to HMI at '{addr}' and synced rig '{}'", active_rig.name);
+        eprintln!(
+            "[aidadx-daemon] connected to HMI at '{addr}' and synced rig '{}'",
+            active_rig.name
+        );
         transport
     });
+
+    let shared_web_state = Arc::new(Mutex::new(WebStateSnapshot::default()));
+    refresh_shared_state(
+        &shared_web_state,
+        &store,
+        &rig_paths,
+        rig_idx,
+        &active_rig,
+        engine_handle.model_input_size(),
+        hmi.is_some(),
+        (0, 0, false),
+    );
+
+    let (web_tx, web_rx) = mpsc::channel::<WebAction>();
+    if let Some(bind_addr) = cfg.http_addr.as_deref() {
+        spawn_http_server(bind_addr, cfg.webui_dir.clone(), shared_web_state.clone(), web_tx)
+            .unwrap_or_else(|e| {
+                eprintln!("[aidadx-daemon] {e}");
+                std::process::exit(1);
+            });
+    }
 
     let started = Instant::now();
     let mut last_telemetry = Instant::now();
@@ -221,9 +324,119 @@ fn main() {
             }
         }
 
+        // 1. Drain actions from the Companion Web UI HTTP server
+        while let Ok(action) = web_rx.try_recv() {
+            match action {
+                WebAction::SetParam { id, value } => {
+                    if engine_handle.set_parameter(id, value) {
+                        active_rig.params.insert(id, value);
+                        if let Some(t) = hmi.as_mut() {
+                            let _ = t.send_command(&fmt_sync_param(id, value));
+                        }
+                        refresh_shared_state(
+                            &shared_web_state,
+                            &store,
+                            &rig_paths,
+                            rig_idx,
+                            &active_rig,
+                            last_model_size,
+                            hmi.is_some(),
+                            last_meter_state,
+                        );
+                        eprintln!("[aidadx-web<-] param id={id} val={value:.2}");
+                    }
+                }
+                WebAction::SelectRig { index } => {
+                    if let Some(path) = rig_paths.get(index) {
+                        if let Ok(next_rig) = store.load_rig(path) {
+                            rig_idx = index;
+                            active_rig = next_rig;
+                            engine_handle.apply_rig(&active_rig);
+                            if let Some(t) = hmi.as_mut() {
+                                let _ = sync_rig_to_hmi(t, rig_idx, &active_rig, last_model_size);
+                            }
+                            refresh_shared_state(
+                                &shared_web_state,
+                                &store,
+                                &rig_paths,
+                                rig_idx,
+                                &active_rig,
+                                last_model_size,
+                                hmi.is_some(),
+                                last_meter_state,
+                            );
+                        }
+                    }
+                }
+                WebAction::SaveRig { name } => {
+                    active_rig.name = name.clone();
+                    let slug = format!("{:02}-{}", rig_paths.len() + 1, slugify(&name));
+                    if store.save_rig(&slug, &active_rig).is_ok() {
+                        rig_paths = store.list_rigs().unwrap_or_default();
+                        rig_idx = rig_paths
+                            .iter()
+                            .position(|p| p.file_stem().and_then(|s| s.to_str()) == Some(slug.as_str()))
+                            .unwrap_or(0);
+                        if let Some(t) = hmi.as_mut() {
+                            let _ = t.send_command(&fmt_rig(rig_idx + 1, &active_rig.name));
+                        }
+                        refresh_shared_state(
+                            &shared_web_state,
+                            &store,
+                            &rig_paths,
+                            rig_idx,
+                            &active_rig,
+                            last_model_size,
+                            hmi.is_some(),
+                            last_meter_state,
+                        );
+                        eprintln!("[aidadx-web<-] saved rig '{name}'");
+                    }
+                }
+                WebAction::UploadModel { filename, bytes } => {
+                    let dst = store.models_dir().join(&filename);
+                    if fs::write(&dst, &bytes).is_ok() {
+                        active_rig.model = dst.to_string_lossy().into_owned();
+                        engine_handle.load_model_path(dst);
+                        refresh_shared_state(
+                            &shared_web_state,
+                            &store,
+                            &rig_paths,
+                            rig_idx,
+                            &active_rig,
+                            last_model_size,
+                            hmi.is_some(),
+                            last_meter_state,
+                        );
+                        eprintln!("[aidadx-web<-] uploaded model '{filename}' ({} bytes)", bytes.len());
+                    }
+                }
+                WebAction::UploadCabinet { filename, bytes } => {
+                    let dst = store.irs_dir().join(&filename);
+                    if fs::write(&dst, &bytes).is_ok() {
+                        active_rig.cabinet = dst.to_string_lossy().into_owned();
+                        engine_handle.load_cabinet_path(dst);
+                        refresh_shared_state(
+                            &shared_web_state,
+                            &store,
+                            &rig_paths,
+                            rig_idx,
+                            &active_rig,
+                            last_model_size,
+                            hmi.is_some(),
+                            last_meter_state,
+                        );
+                        eprintln!("[aidadx-web<-] uploaded cabinet IR '{filename}' ({} bytes)", bytes.len());
+                    }
+                }
+            }
+        }
+
+        // 2. Poll events from the physical MOD Dwarf HMI controller
         if let Some(transport) = hmi.as_mut() {
             match transport.poll_frames() {
                 Ok(frames) => {
+                    let mut state_dirty = false;
                     for frame in frames {
                         match parse_hmi_frame(&frame) {
                             HmiEvent::Ack => {
@@ -231,13 +444,20 @@ fn main() {
                             }
                             HmiEvent::Param { id, value } => {
                                 let ok = engine_handle.set_parameter(id, value);
+                                if ok {
+                                    active_rig.params.insert(id, value);
+                                    state_dirty = true;
+                                }
                                 eprintln!("[aidadx-hmi<-] param id={id} val={value:.2} applied={ok}");
                             }
                             HmiEvent::Bypass { block, enabled } => {
                                 if let Some(byp_id) = bypass_param_id(block) {
-                                    // Canonical bypass params: 0.0 = active, 1.0 = bypassed
                                     let byp_val = if enabled { 0.0 } else { 1.0 };
                                     let ok = engine_handle.set_parameter(byp_id, byp_val);
+                                    if ok {
+                                        active_rig.params.insert(byp_id, byp_val);
+                                        state_dirty = true;
+                                    }
                                     eprintln!(
                                         "[aidadx-hmi<-] block={block} enabled={enabled} -> param {byp_id}={byp_val} applied={ok}"
                                     );
@@ -268,6 +488,7 @@ fn main() {
                                             &active_rig,
                                             engine_handle.model_input_size(),
                                         );
+                                        state_dirty = true;
                                         eprintln!(
                                             "[aidadx-hmi<-] switched rig to [{}] '{}'",
                                             rig_idx + 1,
@@ -281,50 +502,76 @@ fn main() {
                             }
                         }
                     }
+                    if state_dirty {
+                        refresh_shared_state(
+                            &shared_web_state,
+                            &store,
+                            &rig_paths,
+                            rig_idx,
+                            &active_rig,
+                            last_model_size,
+                            true,
+                            last_meter_state,
+                        );
+                    }
                 }
                 Err(e) => {
                     eprintln!("[aidadx-daemon] HMI error: {e}");
                     break;
                 }
             }
+        } else {
+            thread::sleep(Duration::from_millis(25));
+        }
 
-            // Rate-limited telemetry (~12 Hz, send only on change)
-            if last_telemetry.elapsed() >= Duration::from_millis(80) {
-                last_telemetry = Instant::now();
+        // 3. Rate-limited telemetry (~12 Hz, send only on change)
+        if last_telemetry.elapsed() >= Duration::from_millis(80) {
+            last_telemetry = Instant::now();
 
-                let ms = engine_handle.model_input_size();
-                if ms != last_model_size {
-                    last_model_size = ms;
-                    let _ = transport.send_command(&fmt_model_input_size(ms));
+            let ms = engine_handle.model_input_size();
+            if ms != last_model_size {
+                last_model_size = ms;
+                if let Some(t) = hmi.as_mut() {
+                    let _ = t.send_command(&fmt_model_input_size(ms));
                 }
+                refresh_shared_state(
+                    &shared_web_state,
+                    &store,
+                    &rig_paths,
+                    rig_idx,
+                    &active_rig,
+                    last_model_size,
+                    hmi.is_some(),
+                    last_meter_state,
+                );
+            }
 
-                let (in_db, out_db) = engine_handle.take_meters();
-                let (mtr_cmd, mtr_state) = fmt_meters(in_db, out_db);
-                if mtr_state != last_meter_state {
-                    last_meter_state = mtr_state;
-                    let _ = transport.send_command(&mtr_cmd);
+            let (in_peak, out_peak) = engine_handle.take_meters();
+            let (mtr_cmd, mtr_state) = fmt_meters(in_peak, out_peak);
+            if mtr_state != last_meter_state {
+                last_meter_state = mtr_state;
+                if let Some(t) = hmi.as_mut() {
+                    let _ = t.send_command(&mtr_cmd);
                 }
+            }
 
-                if engine_handle.params().tuner.active {
-                    let snap = engine_handle.poll_tuner();
-                    let note = if snap.locked {
-                        midi_note_name(snap.midi_note)
-                    } else {
-                        "--".to_string()
-                    };
-                    let cents = snap.cents.round().clamp(-50.0, 50.0) as i8;
-                    let ref_hz = engine_handle.params().tuner.ref_a4.round() as u16;
-                    let tun_cmd = fmt_tuner(&note, cents, ref_hz);
-                    if tun_cmd != last_tuner_frame {
-                        last_tuner_frame = tun_cmd.clone();
-                        let _ = transport.send_command(&tun_cmd);
+            if engine_handle.params().tuner.active {
+                let snap = engine_handle.poll_tuner();
+                let note = if snap.locked {
+                    midi_note_name(snap.midi_note)
+                } else {
+                    "--".to_string()
+                };
+                let cents = snap.cents.round().clamp(-50.0, 50.0) as i8;
+                let ref_hz = engine_handle.params().tuner.ref_a4.round() as u16;
+                let tun_cmd = fmt_tuner(&note, cents, ref_hz);
+                if tun_cmd != last_tuner_frame {
+                    last_tuner_frame = tun_cmd.clone();
+                    if let Some(t) = hmi.as_mut() {
+                        let _ = t.send_command(&tun_cmd);
                     }
                 }
             }
-        } else {
-            thread::sleep(Duration::from_millis(50));
-            let _ = engine_handle.poll_tuner();
-            let _ = engine_handle.take_meters();
         }
     }
 

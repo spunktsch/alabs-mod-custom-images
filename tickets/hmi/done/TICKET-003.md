@@ -1,6 +1,6 @@
 ---
 id: TICKET-003
-status: review
+status: done
 priority: high
 area: hmi
 branch: hmi/ticket-003-hmi-daemon-protocol
