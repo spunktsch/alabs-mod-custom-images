@@ -97,7 +97,9 @@ function applySnapshot(snap) {
       Number(snap.drums.pad_hit_mask || 0)
     );
   }
-  if (Array.isArray(snap.models) && snap.models.length > 0 && ui.set_active_file_name) {
+  if (snap.active_model && ui.set_active_file_name) {
+    ui.set_active_file_name("model", snap.active_model);
+  } else if (Array.isArray(snap.models) && snap.models.length > 0 && ui.set_active_file_name) {
     ui.set_active_file_name("model", snap.models[snap.models.length - 1]);
   }
   if (Array.isArray(snap.cabinets) && snap.cabinets.length > 0 && ui.set_active_file_name) {

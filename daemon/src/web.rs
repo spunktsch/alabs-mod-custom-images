@@ -72,6 +72,7 @@ pub struct WebStateSnapshot {
     pub active_rig_index: usize,
     pub active_rig_name: String,
     pub rigs: Vec<String>,
+    pub active_model: String,
     pub models: Vec<String>,
     pub cabinets: Vec<String>,
     pub params: BTreeMap<u32, f32>,

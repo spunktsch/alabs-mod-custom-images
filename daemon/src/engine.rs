@@ -164,6 +164,16 @@ impl DwarfEngineHandle {
             .request_cabinet(cab_src, self.sample_rate, true);
     }
 
+    /// Queues the bundled default neural model on the off-RT background loader.
+    pub fn load_default_model(&self) {
+        self.loader.request_model(
+            FileSource::Default,
+            self.params.param1,
+            self.params.param2,
+            true,
+        );
+    }
+
     /// Queues a neural model file from disk on the off-RT background loader.
     pub fn load_model_path(&self, path: std::path::PathBuf) {
         self.loader.request_model(

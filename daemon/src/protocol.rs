@@ -15,6 +15,7 @@ pub enum HmiEvent {
     Bypass { block: u8, enabled: bool },
     Tuner { active: bool, mute: bool },
     RigStep(i8),
+    ModelStep(i8),
     Ack,
     Unknown(String),
 }
@@ -66,6 +67,13 @@ pub fn parse_hmi_frame(frame: &str) -> HmiEvent {
                 }
             }
         }
+        Some("ax_m") => {
+            if let Some(delta_s) = parts.next() {
+                if let Ok(delta) = delta_s.parse::<i8>() {
+                    return HmiEvent::ModelStep(delta);
+                }
+            }
+        }
         _ => {}
     }
 
@@ -109,7 +117,29 @@ pub fn fmt_sync_param(id: u32, value: f32) -> String {
 }
 
 pub fn fmt_model_input_size(input_size: u32) -> String {
-    format!("ax_ms {}", input_size.min(2))
+    format!("ax_ms {}", input_size.min(3))
+}
+
+pub fn fmt_model_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        return "ax_mn DFLT".to_string();
+    }
+    let fname = std::path::Path::new(trimmed)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed);
+    let clean: String = fname
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(6)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if clean.is_empty() {
+        "ax_mn MODEL".to_string()
+    } else {
+        format!("ax_mn {clean}")
+    }
 }
 
 pub fn fmt_tuner(note: &str, cents: i8, ref_hz: u16) -> String {
@@ -160,6 +190,7 @@ mod tests {
             }
         );
         assert_eq!(parse_hmi_frame("ax_r -1"), HmiEvent::RigStep(-1));
+        assert_eq!(parse_hmi_frame("ax_m 1"), HmiEvent::ModelStep(1));
     }
 
     #[test]
@@ -167,6 +198,12 @@ mod tests {
         assert_eq!(fmt_rig(1, "California Clean"), "ax_rig 1 CALIFORNIA CLEAN");
         assert_eq!(fmt_sync_param(5, 1.5), "ax_sv 5 1.50");
         assert_eq!(fmt_model_input_size(1), "ax_ms 1");
+        assert_eq!(fmt_model_input_size(3), "ax_ms 3");
+        assert_eq!(fmt_model_name("default"), "ax_mn DFLT");
+        assert_eq!(
+            fmt_model_name("/data/aidax/models/evh_5150_blue.aidax"),
+            "ax_mn EVH515"
+        );
         assert_eq!(fmt_tuner("A2", -3, 440), "ax_tun A2 -3 440");
         let (silent_cmd, silent_state) = fmt_meters(0.0, 0.0);
         assert_eq!(silent_cmd, "ax_mtr 0 0 0");
