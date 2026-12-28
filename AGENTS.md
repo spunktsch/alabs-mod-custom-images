@@ -112,10 +112,41 @@ make -C ../mod-hw-emulator gui
 
 ---
 
-## 6. Git & Collaboration Conventions
+## 6. Git, Ticket & PRD Workflow (Mandatory)
 
-- **Primary development branch:** `aidax-dwarf` (branched from `main` on `spunktsch/alabs-mod-custom-images`). Keep `main` clean to track upstream `sejerpz/alabs-mod-custom-images`.
-- **Feature branches:** Branch off `aidax-dwarf` using `feat/<topic>`, `fix/<topic>`, `hmi/<topic>`, or `webui/<topic>`.
-- **Commit messages:** Conventional Commits (`feat(hmi): ...`, `fix(image): ...`, `docs(design): ...`, `chore(submodules): ...`).
-- **Keep submodules clean:** When modifying `mod-dwarf-controller`, `mod-ui`, `mod-host`, or `mod-system-control`, fork and point `.gitmodules` to your own branches before pinning commits in this repo.
+Every non-trivial task MUST follow this workflow without exception:
+
+### 6.1 Always Work in Feature Branches
+- **Never commit feature or fix work directly to `aidax-dwarf` or `main`.**
+- Keep `main` clean to track upstream `sejerpz/alabs-mod-custom-images`.
+- Keep `aidax-dwarf` as the integration branch for AIDA-X OS on MOD Dwarf.
+- Always branch off `aidax-dwarf` (both in this repo and in `spunktsch/mod-dwarf-controller`) using:
+  - `feat/ticket-NNN-<short-topic>`
+  - `fix/ticket-NNN-<short-topic>`
+  - `hmi/ticket-NNN-<short-topic>`
+  - `daemon/ticket-NNN-<short-topic>`
+  - `webui/ticket-NNN-<short-topic>`
+- Open a Pull Request against `aidax-dwarf` (`gh pr create --base aidax-dwarf ...`) when ready.
+
+### 6.2 Always Track Work with Tickets & PRDs
+- **Master PRD:** `docs/PRD.md` (with detailed subsystem PRDs in `docs/prds/PRD-<TOPIC>.md` for new protocols, daemons, or major HMI/UI features).
+- **Ticket Pipeline (`tickets/`):**
+  ```text
+  tickets/
+  ├── _meta.json              # Highest ticket ID counter
+  ├── hmi/{backlog,active,review,done}/TICKET-NNN.md
+  ├── daemon/{backlog,active,review,done}/TICKET-NNN.md
+  ├── webui/{backlog,active,review,done}/TICKET-NNN.md
+  ├── image/{backlog,active,review,done}/TICKET-NNN.md
+  └── misc/{backlog,active,review,done}/TICKET-NNN.md
+  ```
+- **Lifecycle:**
+  1. Create or pick a ticket (`tickets/<area>/backlog/TICKET-NNN.md`) and bump `ticket_counter` in `tickets/_meta.json`.
+  2. Move the ticket to `active/` (and set YAML `status: active`) when starting work on the feature branch.
+  3. Update acceptance criteria & checklist items incrementally while implementing.
+  4. Move the ticket to `review/` (and `status: review`) when opening the PR, and to `done/` once merged.
+
+### 6.3 Commits & Submodules
+- **Commit messages:** `TICKET-NNN: <type>(<scope>): <summary>` (e.g. `TICKET-002: feat(daemon): scaffold aidadx-dwarf-daemon on aidadx_core`).
+- **Keep submodules clean:** When modifying `mod-dwarf-controller` (or other submodules), work on a matching feature branch in the fork (`spunktsch/mod-dwarf-controller`) before pinning the commit in this repo.
 - **No AI author attribution in commits:** Follow upstream convention—human maintainer reviews and owns every commit.
