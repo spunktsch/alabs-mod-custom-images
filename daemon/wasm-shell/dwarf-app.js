@@ -11,6 +11,7 @@ const saveCancel = document.getElementById("save-cancel");
 const rigNameInput = document.getElementById("rig-name-input");
 const modelInput = document.getElementById("model-input");
 const irInput = document.getElementById("ir-input");
+const midiInput = document.getElementById("midi-input");
 const canvas = document.getElementById("aida-canvas");
 const stage = document.getElementById("stage");
 const dropOverlay = document.getElementById("drop-overlay");
@@ -65,6 +66,33 @@ function applySnapshot(snap) {
   if (snap.meter_in_pct !== undefined || snap.meter_out_pct !== undefined) {
     ui.set_meters(Number(snap.meter_in_pct || 0) / 100, Number(snap.meter_out_pct || 0) / 100);
   }
+  if (snap.gate && ui.set_gate_telemetry) {
+    ui.set_gate_telemetry(
+      Number(snap.gate.gain_reduction_db || 0),
+      Number(snap.gate.key_level_db ?? -120),
+      Number(snap.gate.state || 0)
+    );
+  }
+  if (snap.tuner && ui.set_tuner_telemetry) {
+    ui.set_tuner_telemetry(
+      Number(snap.tuner.freq_hz || 0),
+      Number(snap.tuner.cents || 0),
+      Number(snap.tuner.clarity || 0),
+      Number(snap.tuner.midi_note ?? -1),
+      Boolean(snap.tuner.locked)
+    );
+  }
+  if (snap.drums && ui.set_drum_telemetry) {
+    ui.set_drum_telemetry(
+      Boolean(snap.drums.playing),
+      Number(snap.drums.current_step || 0),
+      Number(snap.drums.current_bar || 0),
+      Number(snap.drums.beat_pulse_counter || 0),
+      Number(snap.drums.count_in_remaining || 0),
+      Number(snap.drums.active_voices || 0),
+      Number(snap.drums.pad_hit_mask || 0)
+    );
+  }
   if (Array.isArray(snap.models) && snap.models.length > 0 && ui.set_active_file_name) {
     ui.set_active_file_name("model", snap.models[snap.models.length - 1]);
   }
@@ -89,8 +117,19 @@ function applySnapshot(snap) {
 
 async function uploadFile(file, forcedSlot) {
   const lower = file.name.toLowerCase();
-  const slot = forcedSlot || (lower.endsWith(".json") || lower.endsWith(".aidax") ? "model" : "cabinet");
-  const endpoint = slot === "model" ? "/api/upload/model" : "/api/upload/cabinet";
+  const slot =
+    forcedSlot ||
+    (lower.endsWith(".mid") || lower.endsWith(".midi")
+      ? "drum_midi"
+      : lower.endsWith(".json") || lower.endsWith(".aidax")
+        ? "model"
+        : "cabinet");
+  const endpoint =
+    slot === "drum_midi"
+      ? "/api/upload/drum-midi"
+      : slot === "model"
+        ? "/api/upload/model"
+        : "/api/upload/cabinet";
   setStatus(`Uploading ${slot}: ${file.name}…`);
   try {
     const buf = await file.arrayBuffer();
@@ -172,6 +211,10 @@ function wireUiChrome() {
     if (irInput.files?.[0]) uploadFile(irInput.files[0], "cabinet");
     irInput.value = "";
   });
+  midiInput?.addEventListener("change", () => {
+    if (midiInput.files?.[0]) uploadFile(midiInput.files[0], "drum_midi");
+    midiInput.value = "";
+  });
 
   stage.addEventListener("dragenter", (ev) => {
     ev.preventDefault();
@@ -222,9 +265,24 @@ function frameLoop() {
         sendParam(ev.id, ev.plain_value);
       } else if (ev.kind === "bypass_changed") {
         sendParam(17, ev.bypassed ? 1.0 : 0.0);
+      } else if (ev.kind === "drum_audition") {
+        postJson("/api/drum/audition", { pad: ev.pad, velocity: ev.velocity });
+      } else if (ev.kind === "drum_pattern_changed") {
+        fetch("/api/drum/pattern", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: ev.pattern_json,
+        }).catch(() => {});
+      } else if (ev.kind === "drum_config_changed") {
+        fetch("/api/drum/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: ev.config_json,
+        }).catch(() => {});
       } else if (ev.kind === "request_file_open") {
         if (ev.slot === "model") modelInput.click();
         else if (ev.slot === "cabinet") irInput.click();
+        else if (ev.slot === "drum_midi") midiInput?.click();
       }
     }
   } catch (err) {

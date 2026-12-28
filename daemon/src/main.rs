@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use aidadx_core::pipeline::LogLevel;
+use aidadx_core::pipeline::{DrumRuntimeConfig, GateState, LogLevel, StepPattern};
 
 use crate::audio::RunningAudio;
 use crate::engine::DwarfEngineHandle;
@@ -23,7 +23,10 @@ use crate::protocol::{
     parse_hmi_frame, tuner_active_id, tuner_mute_id, HmiEvent,
 };
 use crate::rig::{RigPreset, RigStore};
-use crate::web::{spawn_http_server, WebAction, WebStateSnapshot};
+use crate::web::{
+    spawn_http_server, WebAction, WebDrumTelemetry, WebGateTelemetry, WebStateSnapshot,
+    WebTunerTelemetry,
+};
 
 /// MOD Dwarf's Buildroot libc-2.27.so was built without exporting `getrandom@@GLIBC_2.25`,
 /// even though the Dwarf kernel (6.1.15-rt7) supports `SYS_getrandom`.
@@ -453,6 +456,42 @@ fn main() {
                         eprintln!("[aidadx-web<-] uploaded cabinet IR '{filename}' ({} bytes)", bytes.len());
                     }
                 }
+                WebAction::DrumAudition { pad, velocity } => {
+                    engine_handle.audition_drum_pad(pad, velocity);
+                }
+                WebAction::SetDrumPattern { json } => {
+                    match StepPattern::from_compact_json(&json) {
+                        Ok(pattern) => {
+                            engine_handle.set_drum_pattern(pattern);
+                        }
+                        Err(e) => {
+                            eprintln!("[aidadx-web<-] invalid drum pattern JSON: {e}");
+                        }
+                    }
+                }
+                WebAction::SetDrumConfig { json } => {
+                    match serde_json::from_str::<DrumRuntimeConfig>(&json) {
+                        Ok(config) => {
+                            engine_handle.set_drum_config(config);
+                        }
+                        Err(e) => {
+                            eprintln!("[aidadx-web<-] invalid drum config JSON: {e}");
+                        }
+                    }
+                }
+                WebAction::UploadDrumMidi { filename, bytes } => {
+                    match engine_handle.load_drum_midi_bytes(&bytes) {
+                        Ok(()) => {
+                            eprintln!(
+                                "[aidadx-web<-] loaded drum MIDI '{filename}' ({} bytes)",
+                                bytes.len()
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("[aidadx-web<-] failed to load drum MIDI '{filename}': {e}");
+                        }
+                    }
+                }
                 WebAction::EnterUpdateMode => {
                     eprintln!("[aidadx-web<-] entering MOD Dwarf update/restore mode (sync + CMD_RESTORE)");
                     #[cfg(unix)]
@@ -563,9 +602,10 @@ fn main() {
             thread::sleep(Duration::from_millis(25));
         }
 
-        // 3. Rate-limited telemetry (~12 Hz, send only on change)
-        if last_telemetry.elapsed() >= Duration::from_millis(80) {
+        // 3. Rate-limited telemetry (~20 Hz, send only on change)
+        if last_telemetry.elapsed() >= Duration::from_millis(50) {
             last_telemetry = Instant::now();
+            engine_handle.collect_drum_garbage();
 
             let ms = engine_handle.model_input_size();
             if ms != last_model_size {
@@ -585,23 +625,45 @@ fn main() {
                 );
             }
 
+            let mut web_telemetry_dirty = false;
+
             let (in_peak, out_peak) = engine_handle.take_meters();
             let (mtr_cmd, mtr_state) = fmt_meters(in_peak, out_peak);
             if mtr_state != last_meter_state {
                 last_meter_state = mtr_state;
+                web_telemetry_dirty = true;
                 if let Some(t) = hmi.as_mut() {
                     let _ = t.send_command(&mtr_cmd);
                 }
             }
 
+            let gate_snap = engine_handle.gate_telemetry();
+            let web_gate = WebGateTelemetry {
+                gain_reduction_db: gate_snap.gain_reduction_db,
+                key_level_db: gate_snap.key_level_db,
+                state: match gate_snap.state {
+                    GateState::Closed => 0,
+                    GateState::HoldRelease => 1,
+                    GateState::Open => 2,
+                },
+            };
+
+            let tuner_snap = engine_handle.poll_tuner();
+            let web_tuner = WebTunerTelemetry {
+                freq_hz: tuner_snap.freq_hz,
+                cents: tuner_snap.cents,
+                clarity: tuner_snap.clarity,
+                midi_note: tuner_snap.midi_note,
+                locked: tuner_snap.locked,
+            };
+
             if engine_handle.params().tuner.active {
-                let snap = engine_handle.poll_tuner();
-                let note = if snap.locked {
-                    midi_note_name(snap.midi_note)
+                let note = if tuner_snap.locked {
+                    midi_note_name(tuner_snap.midi_note)
                 } else {
                     "--".to_string()
                 };
-                let cents = snap.cents.round().clamp(-50.0, 50.0) as i8;
+                let cents = tuner_snap.cents.round().clamp(-50.0, 50.0) as i8;
                 let ref_hz = engine_handle.params().tuner.ref_a4.round() as u16;
                 let tun_cmd = fmt_tuner(&note, cents, ref_hz);
                 if tun_cmd != last_tuner_frame {
@@ -609,6 +671,34 @@ fn main() {
                     if let Some(t) = hmi.as_mut() {
                         let _ = t.send_command(&tun_cmd);
                     }
+                }
+            }
+
+            let drum_snap = engine_handle.drum_telemetry();
+            let web_drums = WebDrumTelemetry {
+                playing: drum_snap.playing,
+                current_step: drum_snap.current_step,
+                current_bar: drum_snap.current_bar,
+                beat_pulse_counter: drum_snap.beat_pulse_counter,
+                count_in_remaining: drum_snap.count_in_remaining,
+                active_voices: drum_snap.active_voices,
+                pad_hit_mask: drum_snap.pad_hit_mask,
+            };
+
+            {
+                let mut guard = shared_web_state.lock().unwrap();
+                if web_telemetry_dirty
+                    || guard.gate != web_gate
+                    || guard.tuner != web_tuner
+                    || guard.drums != web_drums
+                {
+                    guard.meter_in_pct = last_meter_state.0;
+                    guard.meter_out_pct = last_meter_state.1;
+                    guard.meter_clip = last_meter_state.2;
+                    guard.gate = web_gate;
+                    guard.tuner = web_tuner;
+                    guard.drums = web_drums;
+                    guard.version = guard.version.wrapping_add(1);
                 }
             }
         }

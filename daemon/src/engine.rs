@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use aidadx_core::pipeline::{
-    create_tuner_ring, AidaEngine, BypassMode, EngineOutputs, FileLoader, FileSource,
-    FrequencySmoothing, LogFn, ParamSnapshot, ParameterIndex, TunerConsumer, TunerProcessor,
+    create_tuner_ring, parse_smf_bytes, AidaEngine, AuditionQueue, BypassMode, DrumConfigSlot,
+    DrumGrooveSlot, DrumPatternSlot, DrumRuntimeConfig, DrumTelemetrySnapshot, EngineOutputs,
+    FileLoader, FileSource, FrequencySmoothing, GateTelemetrySnapshot, LogFn, MidiMapPreset,
+    ParamSnapshot, ParameterIndex, StepPattern, TunerConsumer, TunerProcessor,
     TunerTelemetrySnapshot, DEFAULT_TUNER_RING_CAPACITY, PARAMETERS,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -65,6 +67,11 @@ pub struct DwarfEngineHandle {
     cmd_tx: Producer<ParamCommand>,
     tuner_consumer: TunerConsumer,
     tuner_processor: TunerProcessor,
+    drum_audition: Arc<AuditionQueue>,
+    drum_pattern_slot: Arc<DrumPatternSlot>,
+    drum_config_slot: Arc<DrumConfigSlot>,
+    drum_groove_slot: Arc<DrumGrooveSlot>,
+    drum_midi_map: MidiMapPreset,
 }
 
 impl DwarfEngineHandle {
@@ -95,6 +102,11 @@ impl DwarfEngineHandle {
         loader.request_model(FileSource::Default, params.param1, params.param2, true);
         loader.request_cabinet(FileSource::Default, sample_rate, true);
 
+        let drum_audition = engine.drum_audition_queue();
+        let drum_pattern_slot = engine.drum_pattern_slot();
+        let drum_config_slot = engine.drum_config_slot();
+        let drum_groove_slot = engine.drum_groove_slot();
+
         let (cmd_tx, cmd_rx) = RingBuffer::new(PARAM_QUEUE_CAPACITY);
 
         let handle = Self {
@@ -105,6 +117,11 @@ impl DwarfEngineHandle {
             cmd_tx,
             tuner_consumer,
             tuner_processor: TunerProcessor::new(sample_rate),
+            drum_audition,
+            drum_pattern_slot,
+            drum_config_slot,
+            drum_groove_slot,
+            drum_midi_map: MidiMapPreset::default(),
         };
 
         let processor = DwarfAudioProcessor {
@@ -187,6 +204,46 @@ impl DwarfEngineHandle {
 
     pub fn params(&self) -> &ParamSnapshot {
         &self.params
+    }
+
+    /// Triggers a single lock-free drum pad audition hit (`pad: 0..12`, `velocity: 1..=127`).
+    pub fn audition_drum_pad(&self, pad: usize, velocity: u8) {
+        self.drum_audition.push(pad, velocity);
+    }
+
+    /// Publishes an updated step-sequencer pattern to the RT drum engine.
+    pub fn set_drum_pattern(&self, pattern: StepPattern) {
+        self.drum_pattern_slot.publish(pattern);
+    }
+
+    /// Publishes an updated drum runtime config (count-in, MIDI map, per-pad mixer) to the RT drum engine.
+    pub fn set_drum_config(&mut self, config: DrumRuntimeConfig) {
+        self.drum_midi_map = config.midi_map;
+        self.drum_config_slot.publish(config);
+    }
+
+    /// Parses a Standard MIDI File (`.mid`) and publishes the compiled groove to the RT drum engine.
+    pub fn load_drum_midi_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        let groove = parse_smf_bytes(bytes, self.drum_midi_map).map_err(|e| format!("{e}"))?;
+        self.drum_groove_slot.publish(groove);
+        Ok(())
+    }
+
+    /// Reclaims retired drum handoff objects off the audio thread.
+    pub fn collect_drum_garbage(&self) {
+        self.drum_pattern_slot.collect_garbage();
+        self.drum_config_slot.collect_garbage();
+        self.drum_groove_slot.collect_garbage();
+    }
+
+    /// Returns the latest noise-gate gain reduction & detector telemetry.
+    pub fn gate_telemetry(&self) -> GateTelemetrySnapshot {
+        self.outputs.gate().snapshot()
+    }
+
+    /// Returns the latest drum playhead, beat-pulse & pad-hit telemetry (clearing transient hit bits).
+    pub fn drum_telemetry(&self) -> DrumTelemetrySnapshot {
+        self.outputs.drums().take_snapshot()
     }
 }
 
