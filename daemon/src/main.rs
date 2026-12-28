@@ -19,8 +19,8 @@ use crate::audio::RunningAudio;
 use crate::engine::DwarfEngineHandle;
 use crate::hmi::HmiTransport;
 use crate::protocol::{
-    bypass_param_id, fmt_meters, fmt_model_input_size, fmt_rig, fmt_sync_param, fmt_tuner,
-    parse_hmi_frame, tuner_active_id, tuner_mute_id, HmiEvent,
+    bypass_param_id, fmt_meters, fmt_model_input_size, fmt_model_name, fmt_rig, fmt_sync_param,
+    fmt_tuner, parse_hmi_frame, tuner_active_id, tuner_mute_id, HmiEvent,
 };
 use crate::rig::{RigPreset, RigStore};
 use crate::web::{
@@ -152,6 +152,7 @@ fn sync_rig_to_hmi(
     model_input_size: u32,
 ) -> Result<(), String> {
     transport.send_command(&fmt_rig(rig_idx + 1, &rig.name))?;
+    transport.send_command(&fmt_model_name(&rig.model))?;
     transport.send_command(&fmt_model_input_size(model_input_size))?;
     for (&id, &val) in &rig.params {
         transport.send_command(&fmt_sync_param(id, val))?;
@@ -214,10 +215,22 @@ fn refresh_shared_state(
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
 
+    let active_model_label = if active_rig.model.eq_ignore_ascii_case("default")
+        || active_rig.model.trim().is_empty()
+    {
+        "default".to_string()
+    } else {
+        std::path::Path::new(&active_rig.model)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| active_rig.model.clone())
+    };
+
     let mut guard = shared.lock().unwrap();
     guard.active_rig_index = rig_idx;
     guard.active_rig_name = active_rig.name.clone();
     guard.rigs = rig_names;
+    guard.active_model = active_model_label;
     guard.models = models;
     guard.cabinets = cabinets;
     guard.params = active_rig.params.clone();
@@ -425,6 +438,9 @@ fn main() {
                     if fs::write(&dst, &bytes).is_ok() {
                         active_rig.model = dst.to_string_lossy().into_owned();
                         engine_handle.load_model_path(dst);
+                        if let Some(t) = hmi.as_mut() {
+                            let _ = t.send_command(&fmt_model_name(&filename));
+                        }
                         refresh_shared_state(
                             &shared_web_state,
                             &store,
@@ -573,6 +589,45 @@ fn main() {
                                         );
                                     }
                                 }
+                            }
+                            HmiEvent::ModelStep(delta) => {
+                                let mut entries: Vec<Option<PathBuf>> = vec![None];
+                                for p in store.list_models().unwrap_or_default() {
+                                    entries.push(Some(p));
+                                }
+                                let cur_idx = if active_rig.model.eq_ignore_ascii_case("default")
+                                    || active_rig.model.trim().is_empty()
+                                {
+                                    0usize
+                                } else {
+                                    entries
+                                        .iter()
+                                        .position(|e| {
+                                            e.as_ref()
+                                                .map(|p| p.to_string_lossy() == active_rig.model.as_str())
+                                                .unwrap_or(false)
+                                        })
+                                        .unwrap_or(0)
+                                };
+                                let len = entries.len() as isize;
+                                let next_idx = ((cur_idx as isize + delta as isize)
+                                    .rem_euclid(len)) as usize;
+                                match &entries[next_idx] {
+                                    None => {
+                                        active_rig.model = "default".to_string();
+                                        engine_handle.load_default_model();
+                                    }
+                                    Some(path) => {
+                                        active_rig.model = path.to_string_lossy().into_owned();
+                                        engine_handle.load_model_path(path.clone());
+                                    }
+                                }
+                                let _ = transport.send_command(&fmt_model_name(&active_rig.model));
+                                state_dirty = true;
+                                eprintln!(
+                                    "[aidadx-hmi<-] switched amp model to '{}'",
+                                    active_rig.model
+                                );
                             }
                             HmiEvent::Unknown(raw) => {
                                 eprintln!("[aidadx-hmi<-] {raw}");
