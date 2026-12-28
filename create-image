@@ -503,8 +503,10 @@ if [ "$PLATFORM" = "moddwarf-new" ] && [[ "$VERSION" == aidax* ]]; then
 	}
 
 	if [ -z "${AIDAX_WEBUI_DIR:-}" ]; then
-		if [ -f "$ALABS_ROOT/webui/index.html" ]; then
-			AIDAX_WEBUI_DIR="$ALABS_ROOT/webui"
+		if [ -f "$ALABS_ROOT/../../aida-x-spunktsch/docs/ui-preview/index.html" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../../aida-x-spunktsch/docs/ui-preview"
+		elif [ -f "$ALABS_ROOT/../aida-x-spunktsch/docs/ui-preview/index.html" ]; then
+			AIDAX_WEBUI_DIR="$ALABS_ROOT/../aida-x-spunktsch/docs/ui-preview"
 		else
 			AIDAX_WEBUI_DIR="$ALABS_ROOT/../AIDA-X/docs/ui-preview"
 		fi
