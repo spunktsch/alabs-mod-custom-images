@@ -140,6 +140,138 @@
     #status[data-tone="ok"] {
       color: #cbe89b;
     }
+    .hw-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      min-height: 28px;
+      padding: 0 0.65rem;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.75rem;
+      color: var(--text);
+    }
+    .hw-btn[data-warn="true"] {
+      border-color: #6b5222;
+      color: #f3c46b;
+    }
+    .hw-btn[data-crit="true"] {
+      border-color: #7d2c2c;
+      color: var(--danger);
+    }
+    dialog.settings-dlg {
+      width: min(460px, calc(100vw - 2rem));
+    }
+    .settings-sec {
+      padding: 0.75rem 0;
+      border-top: 1px solid var(--border);
+    }
+    .settings-sec:first-of-type {
+      border-top: none;
+      padding-top: 0.25rem;
+    }
+    .settings-sec h3 {
+      margin: 0 0 0.55rem;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+      margin-bottom: 0.6rem;
+    }
+    .metric-card {
+      background: #141412;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.5rem 0.65rem;
+    }
+    .metric-label {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-bottom: 0.2rem;
+    }
+    .metric-val {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .meter-bar {
+      height: 5px;
+      margin-top: 0.35rem;
+      background: #272723;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 180ms ease-out;
+    }
+    .meter-fill[data-warn="true"] { background: #f5a623; }
+    .meter-fill[data-crit="true"] { background: var(--danger); }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.55rem;
+    }
+    .setting-row:last-child { margin-bottom: 0; }
+    .setting-row label {
+      margin: 0;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--text);
+    }
+    .slider-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .slider-wrap input[type="range"] {
+      width: 140px;
+      cursor: pointer;
+    }
+    .slider-val {
+      min-width: 3.4rem;
+      text-align: right;
+      font-size: 0.75rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-bottom: 0.35rem;
+    }
+    .meta-row strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .sys-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+    button.danger {
+      background: #2e1717;
+      border-color: #6b2b2b;
+      color: #f7bcbc;
+    }
+    button.danger:hover:not(:disabled) {
+      background: #3d1d1d;
+      border-color: #8f3939;
+    }
     @media (pointer: coarse) {
       select, button, .pill {
         min-height: 40px;
@@ -267,6 +399,9 @@
       <button type="button" id="save-rig-btn">Save rig</button>
     </div>
     <span id="status" role="status" aria-live="polite"></span>
+    <button type="button" class="hw-btn" id="hw-settings-btn" title="MOD Dwarf Hardware Monitor & Settings">
+      <span id="hw-summary">DSP --% · --°C</span>
+    </button>
   </header>
 
   <input id="model-input" type="file" accept=".aidax,.json,application/json" hidden />
@@ -296,6 +431,77 @@
     </form>
   </dialog>
 
-  <script type="module" src="./dwarf-app.js?v=4"></script>
+  <dialog id="settings-dialog" class="settings-dlg" closedby="any" aria-labelledby="settings-title">
+    <h2 id="settings-title">MOD Dwarf Hardware &amp; Settings</h2>
+
+    <section class="settings-sec">
+      <h3>Hardware &amp; DSP Monitor</h3>
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-label">JACK DSP Load</div>
+          <div class="metric-val" id="m-dsp">--%</div>
+          <div class="meter-bar"><div class="meter-fill" id="m-dsp-bar"></div></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">System CPU</div>
+          <div class="metric-val" id="m-cpu">--%</div>
+          <div class="meter-bar"><div class="meter-fill" id="m-cpu-bar"></div></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">SoC Temperature</div>
+          <div class="metric-val" id="m-temp">-- °C</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Memory</div>
+          <div class="metric-val" id="m-mem">-- / -- MB</div>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span class="meta-row" style="margin:0;gap:0.75rem">
+          <span>Audio: <strong id="m-audio">48 kHz / 128</strong></span>
+          <span>XRUNs: <strong id="m-xruns">0</strong></span>
+        </span>
+        <button type="button" id="reset-xruns-btn">Reset XRUNs</button>
+      </div>
+    </section>
+
+    <section class="settings-sec">
+      <h3>Hardware Audio I/O (ALSA)</h3>
+      <div class="setting-row">
+        <label for="hp-gain">Headphone Level</label>
+        <div class="slider-wrap">
+          <input id="hp-gain" type="range" min="0" max="15" step="1" value="11" />
+          <span class="slider-val" id="hp-gain-val">11 / 15</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <label for="in-l-stage">Input 1 Gain Stage</label>
+        <div class="slider-wrap">
+          <input id="in-l-stage" type="range" min="0" max="3" step="1" value="0" />
+          <span class="slider-val" id="in-l-stage-val">Stage 0</span>
+        </div>
+      </div>
+      <div class="setting-row">
+        <label for="in-r-stage">Input 2 Gain Stage</label>
+        <div class="slider-wrap">
+          <input id="in-r-stage" type="range" min="0" max="3" step="1" value="0" />
+          <span class="slider-val" id="in-r-stage-val">Stage 0</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-sec">
+      <h3>System &amp; Firmware</h3>
+      <div class="meta-row"><span>OS Release</span><strong id="sys-os-ver">AIDA-X OS</strong></div>
+      <div class="meta-row"><span>Revisions</span><strong id="sys-revs">--</strong></div>
+      <div class="sys-actions">
+        <button type="button" id="enter-update-btn">Enter Update Mode</button>
+        <button type="button" id="reboot-btn" class="danger">Reboot Dwarf</button>
+        <button type="button" id="settings-close" style="margin-left:auto">Close</button>
+      </div>
+    </section>
+  </dialog>
+
+  <script type="module" src="./dwarf-app.js?v=5"></script>
 </body>
 </html>

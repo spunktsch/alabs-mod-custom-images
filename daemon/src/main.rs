@@ -3,6 +3,7 @@ mod engine;
 mod hmi;
 mod protocol;
 mod rig;
+mod system;
 mod web;
 
 use std::env;
@@ -23,6 +24,7 @@ use crate::protocol::{
     fmt_tuner, parse_hmi_frame, tuner_active_id, tuner_mute_id, HmiEvent,
 };
 use crate::rig::{RigPreset, RigStore};
+use crate::system::SystemMonitor;
 use crate::web::{
     spawn_http_server, WebAction, WebDrumTelemetry, WebGateTelemetry, WebStateSnapshot,
     WebTunerTelemetry,
@@ -278,12 +280,16 @@ fn main() {
     );
     engine_handle.apply_rig(&active_rig);
 
-    let running_audio = if cfg.dummy_audio {
+    let (running_audio, actual_sr, actual_bs) = if cfg.dummy_audio {
         eprintln!(
             "[aidadx-daemon] started dummy audio ({} Hz, {} frames, rig='{}')",
             cfg.sample_rate, cfg.buffer_size, active_rig.name
         );
-        RunningAudio::start_dummy(audio_proc, cfg.sample_rate, cfg.buffer_size)
+        (
+            RunningAudio::start_dummy(audio_proc, cfg.sample_rate, cfg.buffer_size),
+            cfg.sample_rate as u32,
+            cfg.buffer_size as u32,
+        )
     } else {
         #[cfg(feature = "jack")]
         {
@@ -293,7 +299,7 @@ fn main() {
                         "[aidadx-daemon] started JACK client 'aidadx' ({sr} Hz, {bs} frames, rig='{}')",
                         active_rig.name
                     );
-                    running
+                    (running, sr as u32, bs as u32)
                 }
                 Err(e) => {
                     eprintln!("[aidadx-daemon] {e}");
@@ -330,7 +336,17 @@ fn main() {
         transport
     });
 
+    let mut sys_monitor = SystemMonitor::new();
     let shared_web_state = Arc::new(Mutex::new(WebStateSnapshot::default()));
+    {
+        let mut guard = shared_web_state.lock().unwrap();
+        guard.system = sys_monitor.sample(
+            running_audio.dsp_load_pct(),
+            running_audio.xruns(),
+            actual_sr,
+            actual_bs,
+        );
+    }
     refresh_shared_state(
         &shared_web_state,
         &store,
@@ -353,6 +369,7 @@ fn main() {
 
     let started = Instant::now();
     let mut last_telemetry = Instant::now();
+    let mut last_sys_poll = Instant::now();
     let mut last_model_size = engine_handle.model_input_size();
     let mut last_meter_state: (u8, u8, bool) = (0, 0, false);
     let mut last_tuner_frame = String::new();
@@ -507,6 +524,32 @@ fn main() {
                             eprintln!("[aidadx-web<-] failed to load drum MIDI '{filename}': {e}");
                         }
                     }
+                }
+                WebAction::ResetXruns => {
+                    running_audio.reset_xruns();
+                    let mut guard = shared_web_state.lock().unwrap();
+                    guard.system.xruns = 0;
+                    guard.version = guard.version.wrapping_add(1);
+                }
+                WebAction::SetAudioGain { control, value } => {
+                    if let Err(e) = sys_monitor.set_audio_gain(&control, value) {
+                        eprintln!("[aidadx-web<-] audio gain error ({control}={value}): {e}");
+                    } else {
+                        let mut guard = shared_web_state.lock().unwrap();
+                        guard.system.headphone_gain = sys_monitor.headphone_gain;
+                        guard.system.input_l_stage = sys_monitor.input_l_stage;
+                        guard.system.input_r_stage = sys_monitor.input_r_stage;
+                        guard.version = guard.version.wrapping_add(1);
+                        eprintln!("[aidadx-web<-] audio gain {control}={value}");
+                    }
+                }
+                WebAction::Reboot => {
+                    eprintln!("[aidadx-web<-] rebooting MOD Dwarf via /api/system/reboot");
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::sync();
+                    }
+                    let _ = std::process::Command::new("reboot").spawn();
                 }
                 WebAction::EnterUpdateMode => {
                     eprintln!("[aidadx-web<-] entering MOD Dwarf update/restore mode (sync + CMD_RESTORE)");
@@ -742,7 +785,22 @@ fn main() {
 
             {
                 let mut guard = shared_web_state.lock().unwrap();
+                let mut sys_dirty = false;
+                if last_sys_poll.elapsed() >= Duration::from_secs(1) {
+                    last_sys_poll = Instant::now();
+                    let next_sys = sys_monitor.sample(
+                        running_audio.dsp_load_pct(),
+                        running_audio.xruns(),
+                        actual_sr,
+                        actual_bs,
+                    );
+                    if guard.system != next_sys {
+                        guard.system = next_sys;
+                        sys_dirty = true;
+                    }
+                }
                 if web_telemetry_dirty
+                    || sys_dirty
                     || guard.gate != web_gate
                     || guard.tuner != web_tuner
                     || guard.drums != web_drums
