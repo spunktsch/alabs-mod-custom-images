@@ -1,148 +1,185 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" data-dwarf-native="true">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#121210" />
   <title>AIDA-X OS — MOD Dwarf</title>
   <style>
     :root {
       color-scheme: dark;
       accent-color: #9ef902;
+      --bg: #121210;
+      --surface: #1b1b18;
+      --surface-elev: #232320;
+      --border: #33322d;
+      --text: #dbd8ce;
+      --muted: #a6a59c;
+      --accent: #9ef902;
+      --danger: #f06565;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
+      padding: 0;
+      width: 100%;
       height: 100%;
-      background: #121210;
-      color: #dbd8ce;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 16px;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
-      overflow: hidden;
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
     header {
+      flex: 0 0 auto;
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
       gap: 0.5rem;
-      padding: 0.45rem 0.85rem;
-      background: #1b1b19;
-      border-bottom: 1px solid #33322e;
-      font-size: 0.8rem;
-    }
-    .brand {
-      font-weight: 800;
-      letter-spacing: 0.08em;
-      color: #9ef902;
-      margin-right: 0.25rem;
+      min-height: 40px;
+      padding: 0.35rem 0.75rem;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
     }
     .pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 0.28rem 0.6rem;
+      gap: 0.4rem;
+      min-height: 28px;
+      padding: 0 0.6rem;
       border-radius: 999px;
-      background: #232420;
-      border: 1px solid #3e3f39;
-      font-size: 0.74rem;
-      font-weight: 700;
-      letter-spacing: 0.05em;
+      border: 1px solid var(--border);
+      background: #141412;
+      color: var(--muted);
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      cursor: default;
+      white-space: nowrap;
+    }
+    .pill[data-state="live"] {
+      color: var(--text);
+      border-color: #3d4f1d;
+    }
+    .pill[data-state="offline"],
+    .pill[data-state="reconnecting"] {
+      cursor: pointer;
+      color: #f3c46b;
+      border-color: #6b5222;
     }
     .dot {
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: #7e7a70;
+      background: #77746b;
+      flex-shrink: 0;
     }
-    .pill[data-online="true"] .dot {
-      background: #9ef902;
+    .pill[data-state="live"] .dot {
+      background: var(--accent);
     }
-    select, button, label.btn {
-      background: #181816;
-      color: #dbd8ce;
-      border: 1px solid #3a3934;
-      border-radius: 5px;
-      padding: 0.3rem 0.65rem;
-      cursor: pointer;
-      font-size: 0.78rem;
+    .pill[data-state="reconnecting"] .dot {
+      background: #f5a623;
+    }
+    .pill[data-state="offline"] .dot {
+      background: var(--danger);
+    }
+    .rig-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    select, button {
+      min-height: 28px;
+      background: var(--surface-elev);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.25rem 0.6rem;
       font-family: inherit;
-    }
-    button:hover, label.btn:hover, select:hover {
-      background: #272724;
-      border-color: #5a5950;
-    }
-    button.primary {
-      background: #2a3911;
-      border-color: #9ef902;
-      color: #e9f5d0;
-      font-weight: 700;
-    }
-    button.primary:hover {
-      background: #364a16;
-    }
-    input[type="file"] { display: none; }
-    .chain-strip {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      margin-left: 4px;
-    }
-    .blk-pill {
-      --blk-col: #9ef902;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      height: 24px;
-      padding: 0 7px;
-      border-radius: 999px;
-      border: 1px solid color-mix(in srgb, var(--blk-col) 45%, #3a3934);
-      background: color-mix(in srgb, var(--blk-col) 12%, #181816);
-      color: var(--blk-col);
-      font-size: 10px;
-      font-weight: 700;
-      letter-spacing: 0.05em;
+      font-size: 0.8125rem;
+      font-weight: 500;
       cursor: pointer;
     }
-    .blk-pill[data-on="false"] {
-      border-color: #2f2e2a;
-      background: #141412;
-      color: #6b685f;
+    select:hover, button:hover:not(:disabled) {
+      border-color: #55534b;
+      background: #2b2b27;
     }
-    .blk-pill .blk-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--blk-col);
+    select:disabled, button:disabled {
+      opacity: 0.55;
+      cursor: wait;
     }
-    .blk-pill[data-on="false"] .blk-dot {
-      background: #3a3934;
+    select {
+      max-width: 220px;
+    }
+    button.accent {
+      background: #222e10;
+      border-color: #4f6b1c;
+      color: #e4f5c4;
+    }
+    button.accent:hover:not(:disabled) {
+      background: #2e3f14;
+      border-color: #6b9124;
     }
     #status {
       margin-left: auto;
-      color: #a6a59c;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.74rem;
+      font-size: 0.75rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 42vw;
+    }
+    #status[data-tone="error"] {
+      color: var(--danger);
+    }
+    #status[data-tone="ok"] {
+      color: #cbe89b;
+    }
+    @media (pointer: coarse) {
+      select, button, .pill {
+        min-height: 40px;
+      }
     }
     main {
       position: relative;
-      flex: 1;
+      flex: 1 1 auto;
       min-height: 0;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 0.5rem;
+      padding: 0.4rem;
+      overflow: hidden;
     }
     canvas {
-      width: 100%;
-      height: 100%;
-      max-width: 1440px;
-      max-height: calc(100vh - 56px);
+      max-width: 100%;
+      max-height: 100%;
       aspect-ratio: 16 / 9;
-      object-fit: contain;
       display: block;
-      outline: none;
+      touch-action: none;
+      user-select: none;
       border-radius: 6px;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    }
+    #stage-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      background: rgba(18, 18, 16, 0.88);
+      color: var(--text);
+      font-size: 0.9375rem;
+      z-index: 5;
+    }
+    #stage-overlay[hidden] {
+      display: none;
     }
     #drop-overlay {
       position: absolute;
@@ -150,87 +187,115 @@
       display: none;
       align-items: center;
       justify-content: center;
-      border: 2px dashed #9ef902;
-      border-radius: 8px;
-      background: rgba(18, 18, 16, 0.88);
-      font-size: 1.05rem;
+      text-align: center;
+      padding: 1.5rem;
+      border: 2px dashed var(--accent);
+      border-radius: 10px;
+      background: rgba(18, 18, 16, 0.82);
+      color: var(--accent);
+      font-size: 1rem;
       font-weight: 600;
       pointer-events: none;
+      z-index: 10;
     }
-    #drop-overlay.visible { display: flex; }
+    #drop-overlay.visible {
+      display: flex;
+    }
     dialog {
-      background: #171716;
-      color: #dbd8ce;
-      border: 1px solid #3e3f39;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid #44423b;
       border-radius: 10px;
-      padding: 18px 20px;
-      min-width: 300px;
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75);
+      padding: 1.1rem 1.25rem;
+      width: min(360px, calc(100vw - 2rem));
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
     }
     dialog::backdrop {
       background: rgba(10, 10, 8, 0.72);
     }
     dialog h2 {
-      margin: 0 0 12px;
+      margin: 0 0 0.35rem;
       font-size: 1rem;
-      color: #9ef902;
+      color: var(--accent);
+    }
+    .dlg-hint {
+      margin: 0 0 0.85rem;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+    dialog label {
+      display: block;
+      margin-bottom: 0.3rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--text);
     }
     dialog input[type="text"] {
       width: 100%;
       padding: 0.5rem 0.65rem;
-      margin-bottom: 14px;
-      background: #181816;
-      color: #dbd8ce;
-      border: 1px solid #3a3934;
-      border-radius: 5px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin-bottom: 0.5rem;
+      background: #141412;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 0.875rem;
+    }
+    #save-error {
+      min-height: 1.1rem;
+      margin: 0 0 0.75rem;
+      font-size: 0.75rem;
+      color: var(--danger);
     }
     .dlg-actions {
       display: flex;
       justify-content: flex-end;
-      gap: 8px;
+      gap: 0.5rem;
     }
   </style>
 </head>
 <body>
   <header>
-    <span class="brand">AIDA-X OS</span>
-    <span class="pill" id="dwarf-pill" data-online="false">
+    <button type="button" class="pill" id="dwarf-pill" data-state="reconnecting" title="MOD Dwarf hardware link">
       <span class="dot" aria-hidden="true"></span>
       <span id="dwarf-label">CONNECTING</span>
-    </span>
-    <select id="rig-select" aria-label="MOD Dwarf Active Rig"></select>
-    <button type="button" id="save-rig-btn" class="primary">SAVE RIG</button>
-    <label class="btn">Upload Model<input id="model-input" type="file" accept=".aidax,.json,application/json" /></label>
-    <label class="btn">Upload IR<input id="ir-input" type="file" accept=".wav,.flac,audio/wav,audio/flac" /></label>
-    <input id="midi-input" type="file" accept=".mid,.midi,audio/midi" hidden />
-    <div class="chain-strip" id="chain-strip" aria-label="Signal Chain Block Bypass">
-      <button type="button" class="blk-pill" data-byp-id="24" data-on="true" style="--blk-col:#F5A623"><span class="blk-dot"></span>GT</button>
-      <button type="button" class="blk-pill" data-byp-id="2"  data-on="true" style="--blk-col:#9EF902"><span class="blk-dot"></span>AMP</button>
-      <button type="button" class="blk-pill" data-byp-id="3"  data-on="true" style="--blk-col:#F04E4E"><span class="blk-dot"></span>EQ</button>
-      <button type="button" class="blk-pill" data-byp-id="16" data-on="true" style="--blk-col:#E8DFC8"><span class="blk-dot"></span>CAB</button>
-      <button type="button" class="blk-pill" data-byp-id="40" data-on="false" style="--blk-col:#7CE8FF"><span class="blk-dot"></span>DLY</button>
-      <button type="button" class="blk-pill" data-byp-id="56" data-on="true" style="--blk-col:#C77DFF"><span class="blk-dot"></span>RVB</button>
+    </button>
+    <div class="rig-group">
+      <select id="rig-select" aria-label="MOD Dwarf Hardware Rig">
+        <option value="" disabled selected>Loading rigs…</option>
+      </select>
+      <button type="button" id="save-rig-btn">Save rig</button>
     </div>
-    <span id="status">Loading Rust WASM UI…</span>
+    <span id="status" role="status" aria-live="polite"></span>
   </header>
 
+  <input id="model-input" type="file" accept=".aidax,.json,application/json" hidden />
+  <input id="ir-input" type="file" accept=".wav,.flac,audio/wav,audio/flac" hidden />
+  <input id="midi-input" type="file" accept=".mid,.midi,audio/midi" hidden />
+
   <main id="stage">
-    <canvas id="aida-canvas" width="1280" height="720" tabindex="0"></canvas>
-    <div id="drop-overlay">Drop neural model (.aidax / .json) or cabinet IR (.wav / .flac) to upload to MOD Dwarf</div>
+    <canvas id="aida-canvas" width="1280" height="720" tabindex="0" aria-label="AIDA-X Amp Interface"></canvas>
+    <div id="stage-overlay">
+      <span id="stage-overlay-msg">Loading AIDA-X UI…</span>
+      <button type="button" id="reload-ui-btn" class="accent" hidden>Reload UI</button>
+    </div>
+    <div id="drop-overlay">Drop neural model (.aidax / .json), cabinet IR (.wav / .flac), or drum MIDI (.mid) to upload to MOD Dwarf</div>
   </main>
 
   <dialog id="save-dialog" closedby="any" aria-labelledby="save-title">
     <h2 id="save-title">Save MOD Dwarf Rig</h2>
-    <form method="dialog" id="save-form">
+    <p class="dlg-hint">Stores the active tone preset on your MOD Dwarf.</p>
+    <form id="save-form" novalidate>
+      <label for="rig-name-input">Rig name</label>
       <input id="rig-name-input" type="text" maxlength="24" placeholder="California Clean" autofocus required />
+      <p id="save-error" role="alert"></p>
       <div class="dlg-actions">
         <button type="button" id="save-cancel">Cancel</button>
-        <button type="submit" class="primary">Save</button>
+        <button type="submit" id="save-submit" class="accent">Save</button>
       </div>
     </form>
   </dialog>
 
-  <script type="module" src="./dwarf-app.js?v=3"></script>
+  <script type="module" src="./dwarf-app.js?v=4"></script>
 </body>
 </html>
