@@ -45,8 +45,8 @@ For full screen layouts, LED color rules, and Companion Web UI tokens, see [`DES
 
 ## Architecture
 
-- **Main SoC (`aarch64-a35`, Linux/Buildroot):** Runs JACK audio, the AIDA-X DSP engine (`aidadx_core`), `mod-system-control`, WiFi AP (`alabs-mod-wifi`), and the AIDA-X Companion Web UI.
-- **HMI Controller (`NXP LPC177x`):** Custom `mod-dwarf-controller` firmware driving the `128×64` ST7565P `mono1` LCD, encoders, buttons, footswitches, and 7 RGB LEDs over the `webgui` / `system` / `cli` UART channels.
+- **Main SoC (`aarch64-a35`, Linux/Buildroot):** Runs JACK audio with a dedicated **native Rust JACK daemon built directly on `aidadx_core`** (zero-allocation audio callback, no `mod-host` LV2 wrapper overhead), alongside `mod-system-control`, WiFi AP (`alabs-mod-wifi`), and the AIDA-X Companion Web UI.
+- **HMI Controller (`NXP LPC177x`):** Custom `mod-dwarf-controller` firmware (forked at [`spunktsch/mod-dwarf-controller`](https://github.com/spunktsch/mod-dwarf-controller), branch `aidax-dwarf`) driving the `128×64` ST7565P `mono1` LCD, encoders, buttons, footswitches, and 7 RGB LEDs over the `webgui` / `system` / `cli` UART channels.
 - **Desktop Emulation:** Developed and visually verified using [`mod-hw-emulator`](https://github.com/spunktsch/mod-hw-emulator) (`mhe-run` headless snapshots + Qt5 Dwarf panel GUI) before flashing physical hardware.
 
 ---

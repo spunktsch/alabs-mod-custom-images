@@ -71,6 +71,7 @@ alabs-mod-custom-images/          # Branch: aidax-dwarf
 - **Deterministic versioning:** Follow clear monotone custom version tags (e.g. `v{base-mod-version}-aidax{N}`) so builds and `mod-hw-emulator` EEPROM states stay isolated.
 
 ### 4.2 Real-Time Audio & AIDA-X Core Compatibility
+- **Native Rust JACK daemon (`aidadx_core` directly):** The primary audio engine on the Cortex-A35 is a dedicated native Rust JACK daemon built directly on `aidadx_core::pipeline` (no `mod-host` LV2 wrapper overhead on the primary path), bridging directly to the LPC177x HMI controller and the Companion Web UI.
 - **Zero-allocation audio path:** Audio processing on the Cortex-A35 must never allocate memory, take blocking locks, or perform filesystem I/O inside the JACK process callback. Model (`.json`/`.aidax`) and cabinet IR (`.wav`/`.flac`) loading and sample-rate prewarming happen off-thread.
 - **Canonical parameter contract:** Do not duplicate or drift parameter ranges, defaults, units, or enum labels away from `AIDA-X/crates/aidadx_core/src/pipeline/params.rs` (`0..=23` legacy core + `24..=75` v1.2.0 `GATE`, `TUNER`, `DELAY`, `REVERB`).
 - **Backward compatibility:** Existing `.json`/`.aidax` neural models and `.wav`/`.flac` IRs must load identically to AIDA-X desktop/iOS.

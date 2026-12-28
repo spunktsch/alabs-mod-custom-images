@@ -50,7 +50,7 @@ Unlike stock MOD OS or Starless (which optimize for open-ended multi-plugin LV2 
   - Always preserve MOD Dwarf recovery/update mode (power-on holding `Footswitch A` + `Knob 1`) and file permissions (`fakeroot` / `asroot` in `create-image`) so users can always reflash official MOD OS or Starless.
   - Respect `aarch64-a35` CPU/memory budgets: zero-allocation audio callback, no heavy browser-side bloat on the SoC, deterministic UART/shared-memory HMI framing without desynchronizing the LPC1778 link.
   - Scope decision (initial focus): **MOD Dwarf only** (`moddwarf-new`). MOD Duo and Duo X remain upstream in Starless.
-  - Open architectural decision (to be finalized during implementation): Whether the SoC audio engine runs AIDA-X as a native standalone Rust JACK daemon (`aidadx_core` directly) or via an AIDA-X LV2 plugin hosted by `mod-host` with a dedicated HMI/Web controller.
+  - **SoC audio engine architecture (confirmed):** Dedicated native Rust JACK daemon built directly on `aidadx_core::pipeline` (zero-allocation JACK process callback, no `mod-host` LV2 wrapper overhead on the primary path), communicating with the LPC177x HMI controller and the Companion Web UI.
 
 ## Brand Commitments
 
