@@ -217,6 +217,12 @@ fi
 if [ $FIRMWARE_DIR != "" ]; then
 	echo '    Building custom HMI firmware from ' $FIRMWARE_DIR
 
+	if ! command -v arm-none-eabi-gcc >/dev/null 2>&1; then
+		echo '    [ERR] Missing arm-none-eabi-gcc required to build controller firmware in' "$FIRMWARE_DIR"
+		echo '          Install on Debian/Ubuntu: sudo apt-get install gcc-arm-none-eabi'
+		exit 1
+	fi
+
 	CONTROLLER_GIT_HASH=`git -C $FIRMWARE_DIR rev-parse HEAD`
 	CONTROLLER_GIT_DATE=`git -C $FIRMWARE_DIR show --no-patch --format=%cd HEAD`
 	if [ ! $? -eq 0 ]; then
@@ -266,7 +272,10 @@ echo 'Setup dir'
 mkdir $IMAGE_NAME
 
 echo 'Extracting original tar image: ' $TAR_BASE_IMAGE
-tar -xf $TAR_BASE_IMAGE -C $IMAGE_NAME
+tar -xf $TAR_BASE_IMAGE -C $IMAGE_NAME || {
+	echo '    [ERR] Failed to extract base image tar:' "$TAR_BASE_IMAGE"
+	exit 1
+}
 
 echo 'Extracting original system image: ' $TAR_BASE_IMAGE
 BASE_SYSTEM_DIR=$IMAGE_NAME/tmp/system
@@ -283,7 +292,10 @@ asroot()
 	fakeroot -i $FAKEROOT_STATE -s $FAKEROOT_STATE -- "$@"
 }
 
-asroot tar -xpf $IMAGE_NAME/system.tar.xz -C $BASE_SYSTEM_DIR
+asroot tar -xpf $IMAGE_NAME/system.tar.xz -C $BASE_SYSTEM_DIR || {
+	echo '    [ERR] Failed to extract system.tar.xz under fakeroot'
+	exit 1
+}
 
 # fix console device
 #sudo mknod $BASE_SYSTEM_DIR/./dev/console c 5 1
@@ -452,7 +464,10 @@ fi
 # files of the platform laid over the system, as they are in rootfs.d/<platform>
 if [ -d $ALABS_ROOT/rootfs.d/$PLATFORM ]; then
 	echo 'Copying new files: rootfs.d/'$PLATFORM
-	asroot cp -r --preserve=mode $ALABS_ROOT/rootfs.d/$PLATFORM/. $BASE_SYSTEM_DIR/
+	asroot cp -r --preserve=mode $ALABS_ROOT/rootfs.d/$PLATFORM/. $BASE_SYSTEM_DIR/ || {
+		echo '    [ERR] Failed to copy rootfs.d/'$PLATFORM' into rootfs'
+		exit 1
+	}
 fi
 
 # AIDA-X OS for MOD Dwarf: install native Rust JACK daemon, upstream AIDA-X Web UI,
@@ -460,6 +475,20 @@ fi
 # Every write goes strictly through asroot (fakeroot) to keep /sbin/reboot and recovery intact.
 if [ "$PLATFORM" = "moddwarf-new" ] && [[ "$VERSION" == aidax* ]]; then
 	echo 'Installing AIDA-X OS components for MOD Dwarf'
+
+	if [ ! -d "$ALABS_ROOT/rootfs.d/moddwarf-aidax" ]; then
+		echo '    [ERR] Missing AIDA-X overlay directory rootfs.d/moddwarf-aidax'
+		exit 1
+	fi
+	asroot cp -r --preserve=mode "$ALABS_ROOT/rootfs.d/moddwarf-aidax/." "$BASE_SYSTEM_DIR/" || {
+		echo '    [ERR] Failed to copy rootfs.d/moddwarf-aidax into rootfs'
+		exit 1
+	}
+	asroot chmod 755 "$BASE_SYSTEM_DIR/usr/bin/aidadx-dwarf.run" || {
+		echo '    [ERR] Failed to set permissions on /usr/bin/aidadx-dwarf.run'
+		exit 1
+	}
+
 	AIDAX_DAEMON_BIN="${AIDAX_DAEMON_BIN:-$ALABS_ROOT/daemon/target/aarch64-unknown-linux-gnu/release/aidadx-dwarf-daemon}"
 	if [ ! -f "$AIDAX_DAEMON_BIN" ]; then
 		echo 'Building aidadx-dwarf-daemon for aarch64-a35'
@@ -479,23 +508,48 @@ if [ "$PLATFORM" = "moddwarf-new" ] && [[ "$VERSION" == aidax* ]]; then
 		exit 1
 	fi
 	echo 'Copying AIDA-X Companion Web UI from' "$AIDAX_WEBUI_DIR"
-	asroot install -d -o root -g root -m 755 "$BASE_SYSTEM_DIR/usr/share/aidax/webui"
-	tar -cf - -C "$AIDAX_WEBUI_DIR" . | asroot tar -xf - -C "$BASE_SYSTEM_DIR/usr/share/aidax/webui" --no-same-owner --no-overwrite-dir || {
+	asroot install -d -o root -g root -m 755 "$BASE_SYSTEM_DIR/usr/share/aidax/webui" || {
+		echo '    [ERR] Failed to create /usr/share/aidax/webui directory'
+		exit 1
+	}
+	(
+		set -o pipefail
+		tar -cf - -C "$AIDAX_WEBUI_DIR" . | asroot tar -xf - -C "$BASE_SYSTEM_DIR/usr/share/aidax/webui" --no-same-owner --no-overwrite-dir
+	) || {
 		echo '    [ERR] Failed to copy AIDA-X Web UI into rootfs'
 		exit 1
 	}
+	asroot chmod -R a+rX "$BASE_SYSTEM_DIR/usr/share/aidax/webui" || {
+		echo '    [ERR] Failed to normalize AIDA-X Web UI permissions'
+		exit 1
+	}
 
-	# Enable aidadx-dwarf.service and mask generic mod-ui/mod-host so AIDA-X owns /dev/ttyS3 & :80
-	asroot install -d -o root -g root -m 755 "$BASE_SYSTEM_DIR/etc/systemd/system/multi-user.target.wants"
-	asroot ln -sf ../aidadx-dwarf.service "$BASE_SYSTEM_DIR/etc/systemd/system/multi-user.target.wants/aidadx-dwarf.service"
-	asroot ln -sf /dev/null "$BASE_SYSTEM_DIR/etc/systemd/system/mod-ui.service"
-	asroot ln -sf /dev/null "$BASE_SYSTEM_DIR/etc/systemd/system/mod-host.service"
+	# Enable aidadx-dwarf.service and mask generic mod-ui/mod-host so AIDA-X owns WEBGUI_SERIAL & :80
+	asroot install -d -o root -g root -m 755 "$BASE_SYSTEM_DIR/etc/systemd/system/multi-user.target.wants" || {
+		echo '    [ERR] Failed to create multi-user.target.wants directory'
+		exit 1
+	}
+	asroot ln -sf ../aidadx-dwarf.service "$BASE_SYSTEM_DIR/etc/systemd/system/multi-user.target.wants/aidadx-dwarf.service" || {
+		echo '    [ERR] Failed to enable aidadx-dwarf.service'
+		exit 1
+	}
+	asroot ln -sf /dev/null "$BASE_SYSTEM_DIR/etc/systemd/system/mod-ui.service" || {
+		echo '    [ERR] Failed to mask mod-ui.service'
+		exit 1
+	}
+	asroot ln -sf /dev/null "$BASE_SYSTEM_DIR/etc/systemd/system/mod-host.service" || {
+		echo '    [ERR] Failed to mask mod-host.service'
+		exit 1
+	}
 
-	asroot install -o root -g root -m 644 /dev/stdin "$BASE_SYSTEM_DIR/etc/aidax-os-release" <<EOL
+	asroot install -o root -g root -m 644 /dev/stdin "$BASE_SYSTEM_DIR/etc/aidax-os-release" <<EOL || {
 AIDAX_OS_VERSION=${VER_IMAGE}-${VERSION}
 AIDAX_OS_SYSTEM_REV=${STARLESS_GIT_HASH}
 AIDAX_OS_CONTROLLER_REV=${CONTROLLER_GIT_HASH}
 EOL
+		echo '    [ERR] Failed to write /etc/aidax-os-release'
+		exit 1
+	}
 fi
 
 # the Duo had no mod-system-control service: it is the one of the Duo X, its run script starts it on the system
@@ -635,8 +689,11 @@ else
 fi
 
 
-echo 'Repacking system distribution' 
-asroot tar cpfJ $IMAGE_NAME/system.tar.xz -C $BASE_SYSTEM_DIR .
+echo 'Repacking system distribution'
+asroot tar cpfJ $IMAGE_NAME/system.tar.xz -C $BASE_SYSTEM_DIR . || {
+	echo '    [ERR] Failed to repack system.tar.xz'
+	exit 1
+}
 
 echo 'Calculating checksum'
 rm -f $IMAGE_NAME/SHA1SUMS
@@ -674,9 +731,26 @@ rm -rf $IMAGE_NAME/tmp
 echo 'Packing image file'
 mkdir -p $OUTPUT_DIR
 rm -f $OUTPUT_DIR/$IMAGE_NAME.tar $OUTPUT_DIR/$IMAGE_NAME.tar.sha1
-tar cf $OUTPUT_DIR/$IMAGE_NAME.tar -C $IMAGE_NAME .
+tar cf $OUTPUT_DIR/$IMAGE_NAME.tar -C $IMAGE_NAME . || {
+	echo '    [ERR] Failed to pack output image tar:' "$OUTPUT_DIR/$IMAGE_NAME.tar"
+	rm -f $OUTPUT_DIR/$IMAGE_NAME.tar $OUTPUT_DIR/$IMAGE_NAME.tar.sha1
+	exit 1
+}
 # the checksum file names the image without its directory
-(cd $OUTPUT_DIR && sha1sum $IMAGE_NAME.tar > $IMAGE_NAME.tar.sha1)
+(cd $OUTPUT_DIR && sha1sum $IMAGE_NAME.tar > $IMAGE_NAME.tar.sha1) || {
+	echo '    [ERR] Failed to write sha1sum for output image tar'
+	rm -f $OUTPUT_DIR/$IMAGE_NAME.tar $OUTPUT_DIR/$IMAGE_NAME.tar.sha1
+	exit 1
+}
+
+if [ "$PLATFORM" = "moddwarf-new" ] && [[ "$VERSION" == aidax* ]]; then
+	echo 'Verifying packed AIDA-X MOD Dwarf image'
+	"$ALABS_ROOT/scripts/verify-dwarf-image.sh" --base "$TAR_BASE_IMAGE" --image "$OUTPUT_DIR/$IMAGE_NAME.tar" --aidax || {
+		echo '    [ERR] Post-pack image verification FAILED — removing broken image:' "$OUTPUT_DIR/$IMAGE_NAME.tar"
+		rm -f "$OUTPUT_DIR/$IMAGE_NAME.tar" "$OUTPUT_DIR/$IMAGE_NAME.tar.sha1"
+		exit 1
+	}
+fi
 
 echo 'Cleanup'
 rm -rf $IMAGE_NAME

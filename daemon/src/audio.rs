@@ -82,6 +82,19 @@ impl RunningAudio {
             .activate_async((), handler)
             .map_err(|e| format!("failed to activate JACK client: {e}"))?;
 
+        let actual_name = active.as_client().name();
+        let connections = [
+            ("system:capture_1".to_string(), format!("{actual_name}:in_l")),
+            ("system:capture_2".to_string(), format!("{actual_name}:in_r")),
+            (format!("{actual_name}:out_l"), "system:playback_1".to_string()),
+            (format!("{actual_name}:out_r"), "system:playback_2".to_string()),
+        ];
+        for (src, dst) in &connections {
+            if let Err(e) = active.as_client().connect_ports_by_name(src, dst) {
+                eprintln!("[aidadx-audio] warning: failed to connect JACK '{src}' -> '{dst}': {e}");
+            }
+        }
+
         Ok((Self::Jack { _client: active }, sr, bs))
     }
 

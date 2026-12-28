@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 const BRIDGE_JS: &str = include_str!("../bridge/dwarf-bridge.js");
 
 /// Actions dispatched from HTTP requests to the daemon's main control loop.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WebAction {
     SetParam { id: u32, value: f32 },
     SelectRig { index: usize },
     SaveRig { name: String },
     UploadModel { filename: String, bytes: Vec<u8> },
     UploadCabinet { filename: String, bytes: Vec<u8> },
+    EnterUpdateMode,
 }
 
 /// Shared read-only snapshot served by `GET /api/state` and streamed via `GET /api/events`.
@@ -130,8 +131,19 @@ fn handle_connection(
         .unwrap_or((raw_target, ""));
 
     // Cap uploads at 16 MiB to protect embedded RAM on MOD Dwarf
+    const MAX_BODY_LEN: usize = 16 * 1024 * 1024;
+    if content_length > MAX_BODY_LEN {
+        write_response(
+            &mut stream,
+            "413 Payload Too Large",
+            "application/json",
+            b"{\"ok\":false,\"error\":\"payload too large\"}",
+        );
+        return;
+    }
+
     let mut body = Vec::new();
-    if content_length > 0 && content_length <= 16 * 1024 * 1024 {
+    if content_length > 0 {
         body.resize(content_length, 0);
         if reader.read_exact(&mut body).is_err() {
             write_response(&mut stream, "400 Bad Request", "text/plain", b"truncated body");
@@ -181,14 +193,57 @@ fn handle_connection(
             _ => write_response(&mut stream, "400 Bad Request", "application/json", b"{\"error\":\"invalid name\"}"),
         },
         ("POST", "/api/upload/model") => {
-            let filename = extract_query_param(query, "name").unwrap_or_else(|| "uploaded.json".into());
+            let filename = match extract_query_param(query, "name") {
+                Some(name) if name.is_empty() => {
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        b"{\"ok\":false,\"error\":\"invalid filename\"}",
+                    );
+                    return;
+                }
+                Some(name) => name,
+                None => "uploaded.json".into(),
+            };
             let _ = action_tx.send(WebAction::UploadModel { filename, bytes: body });
             write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
         }
         ("POST", "/api/upload/cabinet") => {
-            let filename = extract_query_param(query, "name").unwrap_or_else(|| "uploaded.wav".into());
+            let filename = match extract_query_param(query, "name") {
+                Some(name) if name.is_empty() => {
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        b"{\"ok\":false,\"error\":\"invalid filename\"}",
+                    );
+                    return;
+                }
+                Some(name) => name,
+                None => "uploaded.wav".into(),
+            };
             let _ = action_tx.send(WebAction::UploadCabinet { filename, bytes: body });
             write_response(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
+        }
+        ("POST", "/api/system/enter-update-mode") => {
+            let connected = shared_state.lock().unwrap().hmi_connected;
+            if !connected {
+                write_response(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "application/json",
+                    b"{\"ok\":false,\"error\":\"hmi not connected\"}",
+                );
+                return;
+            }
+            let _ = action_tx.send(WebAction::EnterUpdateMode);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                b"{\"ok\":true,\"action\":\"enter-update-mode\"}",
+            );
         }
         ("GET", "/dwarf-bridge.js") => {
             write_response(
@@ -360,5 +415,109 @@ mod tests {
     #[test]
     fn sanitizes_upload_filenames() {
         assert_eq!(sanitize_filename("../my%20amp.aidax"), "my amp.aidax");
+    }
+
+    fn spawn_test_server(
+        hmi_connected: bool,
+    ) -> (String, std::sync::mpsc::Receiver<WebAction>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let bind_addr = format!("127.0.0.1:{port}");
+        let mut snap = WebStateSnapshot::default();
+        snap.hmi_connected = hmi_connected;
+        let shared = Arc::new(Mutex::new(snap));
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_http_server(&bind_addr, PathBuf::from("."), shared, tx)
+            .expect("spawn_http_server failed");
+        (bind_addr, rx)
+    }
+
+    fn send_raw_http(addr: &str, req: &[u8]) -> String {
+        let mut stream = TcpStream::connect(addr).expect("connect to test HTTP server");
+        stream.write_all(req).unwrap();
+        stream.flush().unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    }
+
+    #[test]
+    fn enter_update_mode_endpoint_dispatches_action() {
+        let (bind_addr, rx) = spawn_test_server(true);
+        let resp = send_raw_http(
+            &bind_addr,
+            b"POST /api/system/enter-update-mode HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "unexpected status: {resp}");
+        assert!(
+            resp.contains("{\"ok\":true,\"action\":\"enter-update-mode\"}"),
+            "unexpected body: {resp}"
+        );
+
+        let action = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("expected WebAction::EnterUpdateMode");
+        assert_eq!(action, WebAction::EnterUpdateMode);
+    }
+
+    #[test]
+    fn enter_update_mode_returns_503_when_hmi_disconnected() {
+        let (bind_addr, rx) = spawn_test_server(false);
+        let resp = send_raw_http(
+            &bind_addr,
+            b"POST /api/system/enter-update-mode HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "unexpected status: {resp}"
+        );
+        assert!(
+            resp.contains("{\"ok\":false,\"error\":\"hmi not connected\"}"),
+            "unexpected body: {resp}"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "should not dispatch EnterUpdateMode when HMI is disconnected"
+        );
+    }
+
+    #[test]
+    fn upload_rejects_payload_over_16_mib_with_413() {
+        let (bind_addr, rx) = spawn_test_server(true);
+        let resp = send_raw_http(
+            &bind_addr,
+            b"POST /api/upload/model?name=huge.json HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20000000\r\n\r\n",
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 413 Payload Too Large\r\n"),
+            "unexpected status: {resp}"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "should not dispatch empty upload on oversized payload"
+        );
+    }
+
+    #[test]
+    fn upload_rejects_empty_sanitized_filename_with_400() {
+        let (bind_addr, rx) = spawn_test_server(true);
+        let resp = send_raw_http(
+            &bind_addr,
+            b"POST /api/upload/model?name=.... HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "unexpected status: {resp}"
+        );
+        assert!(
+            resp.contains("{\"ok\":false,\"error\":\"invalid filename\"}"),
+            "unexpected body: {resp}"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "should not dispatch upload with empty sanitized filename"
+        );
     }
 }
