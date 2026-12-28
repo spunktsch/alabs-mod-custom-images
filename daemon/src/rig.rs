@@ -20,12 +20,12 @@ pub struct RigPreset {
 impl RigPreset {
     pub fn factory_default() -> Self {
         let mut params = BTreeMap::new();
-        // Default warm clean amp setup matching AIDA-X defaults
-        params.insert(6, 1.5); // BASS +1.5 dB
-        params.insert(7, -0.5); // MID -0.5 dB
-        params.insert(8, 2.0); // TREBLE +2.0 dB
-        params.insert(9, 0.5); // DEPTH +0.5 dB
-        params.insert(10, 1.0); // PRESENCE +1.0 dB
+        // Default warm clean amp setup matching canonical aidadx_core ParameterIndex IDs
+        params.insert(5, 1.5); // BASSGAIN +1.5 dB
+        params.insert(7, -0.5); // MIDGAIN -0.5 dB
+        params.insert(11, 2.0); // TREBLEGAIN +2.0 dB
+        params.insert(13, 0.5); // DEPTH +0.5 dB
+        params.insert(14, 1.0); // PRESENCE +1.0 dB
         Self {
             version: 1,
             name: "California Clean".to_string(),
@@ -135,6 +135,6 @@ mod tests {
         assert_eq!(loaded.name, "California Clean");
         assert_eq!(loaded.model, STATE_DEFAULT_FILE);
         assert_eq!(loaded.cabinet, STATE_DEFAULT_FILE);
-        assert_eq!(loaded.params.get(&6), Some(&1.5));
+        assert_eq!(loaded.params.get(&5), Some(&1.5));
     }
 }
